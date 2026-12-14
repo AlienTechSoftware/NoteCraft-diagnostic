@@ -43,7 +43,9 @@ jobs:
           set -euo pipefail
           ./scripts/build-app.sh dist
           mkdir -p dist/macos
-          codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" dist/NotaryDiag.app
+          codesign --force --options runtime --timestamp --entitlements packaging/entitlements.plist --sign "$SIGNING_IDENTITY" dist/NotaryDiag.app/Contents/Helpers/notarydiag-helper
+          codesign --force --options runtime --timestamp --entitlements packaging/entitlements.plist --sign "$SIGNING_IDENTITY" dist/NotaryDiag.app
+          codesign --verify --strict --deep --verbose=2 dist/NotaryDiag.app
           codesign --verify --strict --verbose=2 dist/NotaryDiag.app
           stage="$(mktemp -d)"; cp -R dist/NotaryDiag.app "$stage/"
           hdiutil create -srcfolder "$stage" -volname NotaryDiag -fs HFS+ -format UDZO -ov dist/macos/NotaryDiag.dmg

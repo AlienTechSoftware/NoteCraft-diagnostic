@@ -1,0 +1,15 @@
+[package]
+name = "notarydiag"
+version = "0.0.1"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "notarydiag"
+path = "src/bin/notarydiag.rs"
+
+[[bin]]
+name = "notarydiag-helper"
+path = "src/bin/notarydiag-helper.rs"
+
+[dependencies]

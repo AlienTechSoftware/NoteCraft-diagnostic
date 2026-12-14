@@ -1,30 +1,22 @@
 @echo off
-rem Builds the sample app (scripts/build-app.sh) and runs it.
-rem Needs Git for Windows (bash) and LLVM clang on PATH.
+rem Builds the Rust sample (sample\) and runs it on this machine. The signed .app for Apple is built by
+rem scripts\build-app.sh in the notary workflow, not here.
 setlocal
 cd /d "%~dp0"
 
-rem Prefer Git Bash: C:\Windows\System32\bash.exe is WSL and would run the script in the wrong place.
-set "BASH=%ProgramFiles%\Git\bin\bash.exe"
-if not exist "%BASH%" set "BASH=%ProgramFiles%\Git\usr\bin\bash.exe"
-if not exist "%BASH%" set "BASH=bash"
-
-where clang >nul 2>nul
+where cargo >nul 2>nul
 if errorlevel 1 (
-  echo ERROR: clang not found on PATH. Install LLVM ^(https://releases.llvm.org^) and reopen this window.
+  echo ERROR: cargo not found on PATH. Install Rust ^(https://rustup.rs^) and reopen this window.
   exit /b 1
 )
 
-if not exist dist mkdir dist
-
 echo === Build ===
-"%BASH%" scripts/build-app.sh dist
+cargo build --manifest-path sample\Cargo.toml --release --bins
 if errorlevel 1 (
   echo ERROR: build failed.
   exit /b 1
 )
 
 echo === Run ===
-rem The binary has no .exe extension, so cmd cannot start it directly; Git Bash runs it.
-"%BASH%" -c "./dist/NotaryDiag.app/Contents/MacOS/NotaryDiag"
+sample\target\release\notarydiag.exe
 exit /b %errorlevel%

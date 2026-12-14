@@ -4,3 +4,6 @@
 
 # Build output from run.cmd / scripts/build-app.sh
 dist/
+
+# Rust sample build output
+sample/target/
