@@ -1,48 +1,95 @@
+# Lab copy of NoteCraft's macOS notarization flow (packaging.yml, macos job), split into the same
+# two jobs: submit (sign, DMG, submit, save receipt) and wait (resume from the receipt, finish).
+# scripts/notarization.sh is copied verbatim from AlienTechSoftware/notecraft main.
 name: Notary diagnostic
 on:
   workflow_dispatch:
-    inputs:
-      mode:
-        description: "zip (submit the .app zip) or dmg (submit the DMG)"
-        type: choice
-        options: [zip, dmg]
-        default: zip
 permissions:
   contents: read
 jobs:
-  notarize:
+  submit:
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 60
+    environment: macos-signing
+    outputs:
+      artifact: ${{ steps.receipt.outputs.artifact }}
     steps:
       - uses: actions/checkout@v4
-      - name: Import signing certificate
+      - name: Import Developer ID certificate
         env:
           P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
           P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: |
           set -euo pipefail
-          KC="$RUNNER_TEMP/diag.keychain-db"; KCPW="$(uuidgen)"
-          echo "$P12_BASE64" | base64 -D > "$RUNNER_TEMP/cert.p12"
-          security create-keychain -p "$KCPW" "$KC"
-          security set-keychain-settings -lut 21600 "$KC"
-          security unlock-keychain -p "$KCPW" "$KC"
-          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$P12_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$KCPW" "$KC" >/dev/null
-          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
-          rm -f "$RUNNER_TEMP/cert.p12"
-      - name: Build sample app
-        run: ./scripts/build-app.sh dist
-      - name: Sign, submit, wait, staple
+          umask 077
+          keychain="$RUNNER_TEMP/diag-signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          p12="$RUNNER_TEMP/diag-developer-id.p12"
+          printf '%s' "$P12_BASE64" | base64 -D > "$p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$p12" -k "$keychain" -P "$P12_PASSWORD" -t cert -f pkcs12 -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+          keychains=("$keychain")
+          while IFS= read -r entry; do entry="${entry#*\"}"; entry="${entry%\"*}"; [[ -n "$entry" ]] && keychains+=("$entry"); done < <(security list-keychains -d user)
+          security list-keychains -d user -s "${keychains[@]}"
+          rm -f "$p12"
+      - name: Build, sign and package the sample app as a DMG
         env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
+          SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          ./scripts/build-app.sh dist
+          mkdir -p dist/macos
+          codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" dist/NotaryDiag.app
+          codesign --verify --strict --verbose=2 dist/NotaryDiag.app
+          stage="$(mktemp -d)"; cp -R dist/NotaryDiag.app "$stage/"
+          hdiutil create -srcfolder "$stage" -volname NotaryDiag -fs HFS+ -format UDZO -ov dist/macos/NotaryDiag.dmg
+          codesign --force --timestamp --sign "$SIGNING_IDENTITY" dist/macos/NotaryDiag.dmg
+          ditto -c -k --keepParent dist/NotaryDiag.app dist/macos/NotaryDiag.zip
+      - name: Submit the signed disk image once
+        env: &notary_credentials
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-        run: ./scripts/notarize-diag.sh "${{ inputs.mode }}" dist
-      - name: Keep notary log and submission record
-        if: always()
-        uses: actions/upload-artifact@v4
+        run: |
+          set -euo pipefail
+          source scripts/notarization.sh
+          cd dist/macos
+          echo "[$(date -u +%T)] submitting"
+          apple_notary submit ./*.dmg --output-format json | save_submission ./*.dmg ./*.zip > submission.json
+          jq -r '"Submitted " + .id' submission.json
+      - id: receipt
+        name: Save the receipt before waiting
+        run: echo "artifact=diag-pending-${{ github.sha }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
         with:
-          name: notary-diag-${{ inputs.mode }}-${{ github.run_id }}
-          path: dist/*.json
-          if-no-files-found: ignore
+          name: ${{ steps.receipt.outputs.artifact }}
+          compression-level: 0
+          path: |
+            dist/macos/*.dmg
+            dist/macos/*.zip
+            dist/macos/submission.json
+          if-no-files-found: error
+
+  wait:
+    needs: submit
+    runs-on: macos-15
+    timeout-minutes: 240
+    environment: macos-signing
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.submit.outputs.artifact }}
+          path: dist/macos
+      - name: Wait for acceptance, staple and validate the ticket
+        env: *notary_credentials
+        run: |
+          set -euo pipefail
+          source scripts/notarization.sh
+          cd dist/macos
+          id="$(read_submission ./*.dmg ./*.zip submission.json)"
+          finish_notarization ./*.dmg "$id"
