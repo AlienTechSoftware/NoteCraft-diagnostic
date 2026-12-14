@@ -1,0 +1,49 @@
+# Ask Apple about notary submissions on this account: the full history, and the status and log of
+# chosen submission IDs (for example the ones NoteCraft's nightly is stuck on). Read-only.
+name: Notary inspect
+on:
+  workflow_dispatch:
+    inputs:
+      ids:
+        description: "Submission IDs to inspect, space separated (empty: history only)"
+        required: false
+        default: ""
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: macos-15
+    timeout-minutes: 15
+    environment: macos-signing
+    env:
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      IDS: ${{ inputs.ids }}
+    steps:
+      - name: History of all submissions
+        run: |
+          set -uo pipefail
+          mkdir -p out
+          xcrun notarytool history --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" \
+            --output-format json > out/history.json
+          jq -r '.history[] | [.createdDate, .status, .id, .name] | @tsv' out/history.json
+      - name: Status and log of each chosen submission
+        if: inputs.ids != ''
+        run: |
+          set -uo pipefail
+          for id in $IDS; do
+            echo "=== $id"
+            xcrun notarytool info "$id" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" \
+              --output-format json | tee "out/info-$id.json"
+            echo
+            xcrun notarytool log "$id" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" \
+              "out/log-$id.json" && cat "out/log-$id.json" || echo "(no log yet for $id)"
+            echo
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: notary-inspect-${{ github.run_id }}
+          path: out/
+          if-no-files-found: ignore
