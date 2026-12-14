@@ -1,0 +1,48 @@
+name: Notary diagnostic
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "zip (submit the .app zip) or dmg (submit the DMG)"
+        type: choice
+        options: [zip, dmg]
+        default: zip
+permissions:
+  contents: read
+jobs:
+  notarize:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Import signing certificate
+        env:
+          P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
+          P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KC="$RUNNER_TEMP/diag.keychain-db"; KCPW="$(uuidgen)"
+          echo "$P12_BASE64" | base64 -D > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KCPW" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KCPW" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KCPW" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/cert.p12"
+      - name: Build sample app
+        run: ./scripts/build-app.sh dist
+      - name: Sign, submit, wait, staple
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: ./scripts/notarize-diag.sh "${{ inputs.mode }}" dist
+      - name: Keep notary log and submission record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: notary-diag-${{ inputs.mode }}-${{ github.run_id }}
+          path: dist/*.json
+          if-no-files-found: ignore
