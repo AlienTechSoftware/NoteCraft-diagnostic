@@ -5,4 +5,5 @@ edition = "2024"
 
 [dependencies]
 eframe = "0.38.0"
+egui = "0.38.0"
 egui_extras = { version = "0.38.0", features = ["image"] }

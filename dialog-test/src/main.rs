@@ -1,95 +1,38 @@
 // NoteCraft Diagnostic: a launcher for the real NoteCraft app.
-// This window copies NoteCraft's look (its colour band, window buttons, Light/Dark theme and logo,
-// from notecraft-assets). It starts the real NoteCraft app as a child process, so NoteCraft's own
-// UI and first-run dialog are what gets tested. Every step is logged to probe-log.txt.
+// The window uses NoteCraft's own theme code (theme.rs, copied unchanged from crates/ui-egui):
+// the same 14 themes, the same band and the same theme picker. It starts the real NoteCraft app
+// as a child process, so NoteCraft's own UI and first-run dialog are what gets tested.
+// Every step is logged to probe-log.txt.
 #![windows_subsystem = "windows"]
 
 mod telemetry;
+#[allow(dead_code)]
+mod theme;
 
-use eframe::egui::{self, Color32, Stroke, Visuals, ViewportCommand};
+use eframe::egui::{self, Color32, Rect, Sense, Stroke, Ui, ViewportCommand, vec2};
 use std::process::{Child, Command};
 use std::time::Duration;
 use telemetry::log;
+use theme::{Accent, Mode, Theme};
 
 const DEFAULT_EXE: &str = r"C:\dev\p-NoteCraft\.repos\artcraft-android\source\notecraft\target\release\notecraft.exe";
 const LOGO_64: &[u8] = include_bytes!("../assets/notecraft-64.png");
 const LOGO_256: &[u8] = include_bytes!("../assets/notecraft-256.png");
 
-/// NoteCraft's colours, from notecraft-assets shared/brand/colors.md (website tokens).
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
-    Light,
-    Dark,
-}
-
-struct Pal {
-    band: Color32,
-    band_text: Color32,
-    panel: Color32,
-    editor: Color32,
-    text: Color32,
-    dim: Color32,
-    accent: Color32,
-    on_accent: Color32,
-    close: Color32,
-    hover: Color32,
-}
-
-fn pal(mode: Mode) -> Pal {
-    match mode {
-        Mode::Dark => Pal {
-            band: Color32::from_rgb(0x5e, 0x4a, 0x7b),
-            band_text: Color32::from_rgb(0xec, 0xe8, 0xf5),
-            panel: Color32::from_rgb(0x1b, 0x19, 0x22),
-            editor: Color32::from_rgb(0x14, 0x12, 0x1a),
-            text: Color32::from_rgb(0xec, 0xe8, 0xf5),
-            dim: Color32::from_rgb(0xa9, 0xa1, 0xb8),
-            accent: Color32::from_rgb(0xb0, 0x85, 0xe8),
-            on_accent: Color32::from_rgb(0x14, 0x12, 0x1a),
-            close: Color32::from_rgb(196, 43, 28),
-            hover: Color32::from_rgb(0x7b, 0x6b, 0x93),
-        },
-        Mode::Light => Pal {
-            band: Color32::from_rgb(0x6e, 0x3f, 0xa6),
-            band_text: Color32::WHITE,
-            panel: Color32::from_rgb(0xf7, 0xf7, 0xf9),
-            editor: Color32::WHITE,
-            text: Color32::from_rgb(0x1e, 0x1a, 0x2b),
-            dim: Color32::from_rgb(0x5f, 0x58, 0x6e),
-            accent: Color32::from_rgb(0x7a, 0x45, 0xb8),
-            on_accent: Color32::WHITE,
-            close: Color32::from_rgb(196, 43, 28),
-            hover: Color32::from_rgb(0x88, 0x62, 0xb6),
-        },
-    }
-}
-
 struct App {
-    mode: Mode,
+    theme: Theme,
     exe: String,
     child: Option<(u32, Child)>,
     status: String,
 }
 
 impl App {
-    fn apply_visuals(&self, ctx: &egui::Context) {
-        let p = pal(self.mode);
-        let mut v = if self.mode == Mode::Dark { Visuals::dark() } else { Visuals::light() };
-        v.panel_fill = p.panel;
-        v.window_fill = p.panel;
-        v.extreme_bg_color = p.editor;
-        v.hyperlink_color = p.accent;
-        v.selection.bg_fill = p.accent.gamma_multiply(0.4);
-        v.selection.stroke = Stroke::new(1.0, p.accent);
-        v.widgets.hovered.bg_fill = p.hover.gamma_multiply(0.35);
-        v.widgets.hovered.weak_bg_fill = p.hover.gamma_multiply(0.35);
-        ctx.set_visuals(v);
-    }
-
-    fn set_mode(&mut self, ctx: &egui::Context, mode: Mode) {
-        self.mode = mode;
-        self.apply_visuals(ctx);
-        log("THEME", if mode == Mode::Dark { "dark" } else { "light" });
+    fn set_theme(&mut self, ctx: &egui::Context, theme: Theme) {
+        if theme != self.theme {
+            log("THEME", theme.id());
+        }
+        self.theme = theme;
+        ctx.set_visuals(theme.visuals());
     }
 
     fn start(&mut self, first_use: bool) {
@@ -144,10 +87,12 @@ impl App {
         }
     }
 
-    /// NoteCraft's title band: logo, name, Light/Dark, and the window buttons. Empty band drags the window.
-    fn band(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Pal) {
+    /// NoteCraft's title band: logo, name, the theme button, and the window buttons.
+    /// An empty part of the band drags the window.
+    fn band(&mut self, ui: &mut Ui, ctx: &egui::Context, t: theme::Tokens) {
+        let on = t.on_band();
         let row = ui.max_rect();
-        let handle = ui.interact(row, ui.scope_id().with("band-handle"), egui::Sense::click_and_drag());
+        let handle = ui.interact(row, ui.scope_id().with("band-handle"), Sense::click_and_drag());
         if handle.drag_started_by(egui::PointerButton::Primary) {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
@@ -158,31 +103,31 @@ impl App {
 
         ui.horizontal_centered(|ui| {
             ui.add_space(8.0);
-            ui.add(egui::Image::from_bytes("bytes://notecraft-logo-64", LOGO_64).fit_to_exact_size(egui::vec2(18.0, 18.0)));
+            ui.add(egui::Image::from_bytes("bytes://notecraft-logo-64", LOGO_64).fit_to_exact_size(vec2(18.0, 18.0)));
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("NoteCraft Diagnostic").color(p.band_text).size(12.5));
+            ui.label(egui::RichText::new("NoteCraft Diagnostic").color(on.text).size(12.5));
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                 for kind in ["Close", "Maximize", "Minimize"] {
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(46.0, 30.0), egui::Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(vec2(46.0, 30.0), Sense::click());
                     let painter = ui.painter_at(rect);
                     if resp.hovered() {
-                        let fill = if kind == "Close" { p.close } else { p.hover };
+                        let fill = if kind == "Close" { Color32::from_rgb(196, 43, 28) } else { on.row_hover };
                         painter.rect_filled(rect, 0.0, fill);
                     }
                     let c = rect.center();
-                    let stroke = Stroke::new(1.0, p.band_text);
+                    let stroke = Stroke::new(1.0, on.text);
                     match kind {
                         "Close" => {
-                            painter.line_segment([c + egui::vec2(-5.0, -5.0), c + egui::vec2(5.0, 5.0)], stroke);
-                            painter.line_segment([c + egui::vec2(-5.0, 5.0), c + egui::vec2(5.0, -5.0)], stroke);
+                            painter.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], stroke);
+                            painter.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], stroke);
                         }
                         "Maximize" => {
-                            painter.rect_stroke(egui::Rect::from_center_size(c, egui::vec2(10.0, 10.0)), 0.0, stroke, egui::StrokeKind::Inside);
+                            painter.rect_stroke(Rect::from_center_size(c, vec2(10.0, 10.0)), 0.0, stroke, egui::StrokeKind::Inside);
                         }
                         _ => {
-                            painter.line_segment([c + egui::vec2(-5.0, 4.0), c + egui::vec2(5.0, 4.0)], stroke);
+                            painter.line_segment([c + vec2(-5.0, 4.0), c + vec2(5.0, 4.0)], stroke);
                         }
                     }
                     if resp.on_hover_text(kind).clicked() {
@@ -197,14 +142,75 @@ impl App {
                     }
                 }
                 ui.add_space(4.0);
-                let label = if self.mode == Mode::Dark { "Light" } else { "Dark" };
-                if ui.add(egui::Button::new(egui::RichText::new(label).color(p.band_text)).frame(false)).clicked() {
-                    let next = if self.mode == Mode::Dark { Mode::Light } else { Mode::Dark };
-                    self.set_mode(ctx, next);
+                if let Some(picked) = theme_button(ui, self.theme, on) {
+                    self.set_theme(ctx, picked);
                 }
             });
         });
     }
+}
+
+/// NoteCraft's theme button: a sun or a moon in the theme's accent, opening the 14-theme grid.
+fn theme_button(ui: &mut Ui, current: Theme, on: theme::Tokens) -> Option<Theme> {
+    let (rect, resp) = ui.allocate_exact_size(vec2(28.0, 24.0), Sense::click());
+    let painter = ui.painter_at(rect);
+    if resp.hovered() {
+        painter.rect_filled(rect, 4.0, on.row_hover);
+    }
+    let c = rect.center();
+    let accent = on.accent; // band text colour, as NoteCraft draws it on the band
+    if current.mode.is_dark() {
+        // A moon: a disc with a bite taken out of it.
+        painter.circle_filled(c, 7.0, accent);
+        painter.circle_filled(c + vec2(3.0, -2.5), 6.0, on.panel);
+    } else {
+        // A sun: a disc with rays.
+        painter.circle_filled(c, 4.5, accent);
+        for i in 0..8 {
+            let a = i as f32 * std::f32::consts::TAU / 8.0;
+            let dir = vec2(a.cos(), a.sin());
+            painter.line_segment([c + dir * 7.0, c + dir * 9.5], Stroke::new(1.5, accent));
+        }
+    }
+    let resp = resp.on_hover_text(format!("Theme: {}", current.label()));
+    let mut pick: Option<Theme> = None;
+    egui::Popup::menu(&resp).show(|ui| {
+        theme_grid(ui, current, &mut pick);
+    });
+    pick
+}
+
+fn theme_grid(ui: &mut Ui, current: Theme, pick: &mut Option<Theme>) {
+    egui::Grid::new("theme-grid").spacing([6.0, 6.0]).show(ui, |ui| {
+        for mode in [Mode::Light, Mode::Dark] {
+            ui.label(mode.label());
+            for accent in Accent::ALL {
+                let theme = Theme { mode, accent };
+                if theme_swatch(ui, theme, theme == current).clicked() {
+                    *pick = Some(theme);
+                    ui.close();
+                }
+            }
+            ui.end_row();
+        }
+    });
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(format!("Accent: {}", current.accent.label())).small());
+}
+
+/// One swatch in the grid, drawn exactly as NoteCraft draws it.
+fn theme_swatch(ui: &mut Ui, theme: Theme, selected: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+    let t = theme.tokens();
+    let painter = ui.painter_at(rect);
+    let c = rect.center();
+    painter.circle_filled(c, 10.5, t.panel);
+    painter.circle_stroke(c, 10.5, Stroke::new(if selected { 3.0 } else { 1.5 }, t.accent));
+    painter.circle_filled(c, 4.5, t.accent);
+    if resp.hovered() {
+        painter.circle_stroke(c, 12.0, Stroke::new(1.0, ui.style().visuals.text_color()));
+    }
+    resp.on_hover_text(theme.label())
 }
 
 impl eframe::App for App {
@@ -212,40 +218,40 @@ impl eframe::App for App {
         self.poll();
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let p = pal(self.mode);
+        let t = self.theme.tokens();
         ctx.request_repaint_after(Duration::from_millis(500));
 
         egui::Panel::top("band")
             .exact_size(30.0)
-            .frame(egui::Frame::new().fill(p.band))
-            .show(ui, |ui| self.band(ui, &ctx, &p));
+            .frame(egui::Frame::new().fill(t.band))
+            .show(ui, |ui| self.band(ui, &ctx, t));
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(p.panel).inner_margin(egui::Margin::same(20)))
+            .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin::same(20)))
             .show(ui, |ui| {
-                ui.add(egui::Image::from_bytes("bytes://notecraft-logo-256", LOGO_256).fit_to_exact_size(egui::vec2(72.0, 72.0)));
+                ui.add(egui::Image::from_bytes("bytes://notecraft-logo-256", LOGO_256).fit_to_exact_size(vec2(72.0, 72.0)));
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new("NoteCraft Diagnostic").color(p.text).strong().size(20.0));
-                ui.label(egui::RichText::new("Starts the real NoteCraft app. Its own window and first-run dialog are what gets tested.").color(p.dim));
+                ui.label(egui::RichText::new("NoteCraft Diagnostic").color(t.text).strong().size(20.0));
+                ui.label(egui::RichText::new("Starts the real NoteCraft app. Its own window and first-run dialog are what gets tested.").color(t.muted));
                 ui.add_space(14.0);
 
-                ui.label(egui::RichText::new("NoteCraft executable").color(p.dim));
+                ui.label(egui::RichText::new("NoteCraft executable").color(t.muted));
                 ui.add(egui::TextEdit::singleline(&mut self.exe).desired_width(f32::INFINITY));
                 ui.add_space(14.0);
 
                 ui.horizontal(|ui| {
-                    let first = egui::Button::new(egui::RichText::new("First-time use").color(p.on_accent).strong()).fill(p.accent);
+                    let first = egui::Button::new(egui::RichText::new("First-time use").color(t.panel).strong()).fill(t.accent);
                     if ui.add_sized([180.0, 34.0], first).clicked() {
                         log("EVENT", "start first-time use");
                         self.start(true);
                     }
-                    if ui.add_sized([150.0, 34.0], egui::Button::new(egui::RichText::new("Start normally").color(p.text))).clicked() {
+                    if ui.add_sized([150.0, 34.0], egui::Button::new(egui::RichText::new("Start normally").color(t.text))).clicked() {
                         log("EVENT", "start normally");
                         self.start(false);
                     }
-                    if ui.add_sized([120.0, 34.0], egui::Button::new(egui::RichText::new("Stop").color(p.text))).clicked() {
+                    if ui.add_sized([120.0, 34.0], egui::Button::new(egui::RichText::new("Stop").color(t.text))).clicked() {
                         log("EVENT", "stop");
                         self.stop();
                     }
@@ -264,8 +270,8 @@ impl eframe::App for App {
 
                 ui.add_space(16.0);
                 ui.separator();
-                ui.label(egui::RichText::new(&self.status).color(p.text).strong());
-                ui.label(egui::RichText::new(format!("Log: {}", telemetry::log_path().display())).color(p.dim).small());
+                ui.label(egui::RichText::new(&self.status).color(t.text).strong());
+                ui.label(egui::RichText::new(format!("Log: {}", telemetry::log_path().display())).color(t.muted).small());
             });
     }
 }
@@ -294,9 +300,9 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             egui_extras::install_image_loaders(&cc.egui_ctx);
-            let app = App { mode: Mode::Light, exe, child: None, status: "Ready.".into() };
-            app.apply_visuals(&cc.egui_ctx);
-            Ok(Box::new(app))
+            let theme = Theme::DEFAULT;
+            cc.egui_ctx.set_visuals(theme.visuals());
+            Ok(Box::new(App { theme, exe, child: None, status: "Ready.".into() }))
         }),
     );
     log("EXIT", format!("diagnostic result={}", if result.is_ok() { "ok" } else { "error" }));
