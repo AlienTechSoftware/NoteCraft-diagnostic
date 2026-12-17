@@ -47,3 +47,10 @@ from the owner before they start.
 - The diagnostic zip downloads from a GitHub release and runs without the dev checkout.
 - From an installed NoteCraft, Help > Run diagnostics opens the launcher and starts NoteCraft.
 - The log file lands next to the exe, as today.
+
+## Recommendation (owner, 2026-12-17)
+
+Desktop only (Windows, macOS, Linux, FreeBSD). Embed the diagnostic in the
+app and keep this repo as the standalone installer, both over one shared
+core crate, so there is no circular dependency. Full text:
+[RECOMMENDATION-shipping-the-diagnostic.md](RECOMMENDATION-shipping-the-diagnostic.md).
