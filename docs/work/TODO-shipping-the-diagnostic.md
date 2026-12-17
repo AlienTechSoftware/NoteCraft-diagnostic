@@ -1,56 +1,101 @@
-# TODO: ship the diagnostic with NoteCraft
+# Shipping the diagnostic with NoteCraft
 
-Plan for the diagnostic app (`dialog-test/`). Options 1, 4 and 5 from the shipping discussion:
+Status: owner direction, 2026-12-17. For the local agent implementing this plan.
+Scope: the diagnostic app (`dialog-test/`) in this repo, plus the NoteCraft changes that
+ship it. Work in this repo comes first.
 
-1. Separate exe next to `notecraft.exe` in the installer.
-4. Separate download (zip) published from this repo, for support.
-5. Help menu entry "Run diagnostics" in NoteCraft, which starts the exe beside the app.
+## Decision
 
-Work in this repo comes first. The NoteCraft changes (installer, Help menu) need a decision
-from the owner before they start.
+Desktop only: Windows, macOS, Linux, FreeBSD. No Android, iOS, or web diagnostic.
 
-## Decisions still open
+Ship the diagnostic two ways, from one shared core:
 
-- [ ] Repos: may PRs be opened against `AlienTechSoftware/notecraft` main for the installer and Help menu? (owner)
-- [ ] Platforms: Windows only first, or macOS too? macOS needs a signed app bundle and notarization. (owner)
-- [ ] Release trigger for the diagnostic zip: manual, or on every tag. (owner)
+1. **Embedded in the desktop app.** Help > Run diagnostics. Covers the normal case: the app
+   starts, and something looks wrong.
+2. **Standalone installer/download from this repo** (`NoteCraft-diagnostic`). Covers the case
+   the embedded copy cannot: the app will not start at all.
+
+Options from the shipping discussion: 1 (separate exe in the installer), 4 (separate download),
+5 (Help menu entry). The embedded copy is the "Help menu" part; the standalone is "separate
+download".
+
+## No circular dependency
+
+The circle this avoids: the installer ships the diagnostic, so `notecraft` depends on
+`NoteCraft-diagnostic`; the diagnostic reads NoteCraft's version, settings and log, so it depends
+on `notecraft`. Shared code such as `theme.rs` makes both depend on each other.
+
+How to break it:
+
+1. **One diagnostic core crate, owned by this repo.** Theme, telemetry, probe collection,
+   report/bundle format. It depends on neither the app nor the installer. Only leaf crates.
+   Never link NoteCraft's crates.
+2. **Two thin shells over that core.** The embedded shell in `notecraft` and the standalone exe
+   here. Both pin the same core crate version. No copy-paste of diagnostic code into the app;
+   a copied embed drifts from the standalone.
+3. **`notecraft` pins the standalone release, like assets.** `diagnostic.lock` in `notecraft`:
+   version plus checksum of the diagnostic release artifact. The installer includes that
+   artifact. Main CI does not build the diagnostic from source.
+4. **Runtime contract only, versioned.** `notecraft.exe --version`, `settings.toml`, and
+   `notecraft.log` are read as plain files. Unknown fields are ignored. A version mismatch
+   warns and still runs; it never blocks.
+5. **Fixed release order.** Diagnostic release first, then the pin-bump change in `notecraft`.
+   Never the reverse, and never trigger a diagnostic build from a NoteCraft release.
+6. **Diagnostic CI uses a fake `notecraft.exe` stub** for the smoke test (starts, writes
+   `probe-log.txt` with a START line). No real app checkout needed.
+
+Result: no compile-time dependency in either direction. Only pins and file formats cross the
+repository boundary.
+
+## Platform notes
+
+- Windows: standalone exe beside `notecraft.exe`, plus a separate zip.
+- macOS: the standalone needs a signed, notarized app bundle.
+- Linux and FreeBSD: standalone binary in the release tarball or zip.
+- Embedded copy ships inside the normal desktop package on all four.
+
+## Open decisions (owner)
+
+- [ ] May PRs be opened against `AlienTechSoftware/notecraft` main for the installer, Help menu,
+      and embedded shell?
+- [ ] Release trigger for the diagnostic artifact: manual, or on every tag?
+- [ ] Code signing for the standalone exe, matching the installer signing.
 
 ## Diagnostic app (this repo)
 
-- [ ] Find NoteCraft by relative path first (`..\notecraft.exe` or same folder), then fall back to the
-      current absolute path. The absolute path is a dev-only default.
-- [ ] Show the NoteCraft version the launcher expects, and warn when the found app reports another
-      version. Needs NoteCraft to print its version (for example `notecraft.exe --version`).
-- [ ] Keep the layering rule: depend only on leaf crates (`theme.rs`, telemetry). Never link NoteCraft's crates.
-- [ ] Move `theme.rs` into a shared crate once the owner picks where it lives (see shipping discussion).
-- [ ] Add `dialog-test/README.md` covering: what it is, how to run it, where the log is, and how to send it.
-- [ ] Release workflow (GitHub Actions, `windows-latest`): build `--release`, zip the exe, assets
-      and README as `NoteCraft-Diagnostic-<version>.zip`, attach it to a GitHub release.
-- [ ] Code signing for the exe, if the NoteCraft installer is signed (check with owner).
-- [ ] Smoke test in CI: the exe starts and writes `probe-log.txt` with a START line (no UI).
+- [ ] Move `theme.rs` (and telemetry) into the shared core crate. Until then, keep the copy
+      marked as a copy of NoteCraft's `crates/ui-egui/src/theme.rs`, and remove one line that
+      egui 0.38 lacks (`code_bg_color`).
+- [ ] Find NoteCraft by relative path first (`..\notecraft.exe` or the same folder), then fall
+      back to the current absolute path. The absolute path is a dev-only default.
+- [ ] Read NoteCraft's `--version` and warn on a mismatch with the version the launcher expects.
 - [ ] Collect the window-frame facts at start and log them: NoteCraft's `window_frame` setting
-      (read from `settings.toml` in `%APPDATA%\NoteCraft`), the graphics backends it will use
-      (OpenGL or DX12), the present mode, the GPU adapter name and driver, the Windows version and
+      (from `settings.toml` in `%APPDATA%\NoteCraft`), the graphics backends it will use (OpenGL
+      or DX12), the present mode, the GPU adapter name and driver, the Windows version, and the
       DPI scale. Needed because NoteCraft forces the system title bar when OpenGL may be used
-      (PR #1014, issue #805), so the setting alone does not explain the double header.
-- [ ] Have the launcher read NoteCraft's own `notecraft.log` for the `present mode` and start-up lines,
-      so reports include what NoteCraft itself logged.
+      (PR #1014, issue #805), so the setting alone does not explain a double header.
+- [ ] Read NoteCraft's own `notecraft.log` for the `present mode` and start-up lines, so reports
+      include what NoteCraft itself logged.
+- [ ] Add `dialog-test/README.md`: what it is, how to run it, where the log is, and how to send it.
+- [ ] Release workflow (GitHub Actions, `windows-latest` first): build `--release`, zip the exe,
+      assets and README as `NoteCraft-Diagnostic-<version>.zip`, attach it to a GitHub release.
+      Add macOS, Linux and FreeBSD builds after Windows works.
+- [ ] Smoke test in CI against the fake `notecraft.exe` stub: the exe starts and writes
+      `probe-log.txt` with a START line (no UI).
 
-## NoteCraft changes (blocked on the owner's decisions)
+## NoteCraft changes (blocked on the open decisions above)
 
-- [ ] Installer: include `NoteCraft-Diagnostic.exe` in the same folder as `notecraft.exe`.
-- [ ] Help menu: "Run diagnostics" starts the exe beside the app. If it is missing, show a message
-      with the download link from this repo's releases.
+- [ ] Installer: include the diagnostic exe, pinned by `diagnostic.lock`, in the same folder as
+      `notecraft.exe`.
+- [ ] Help menu: "Run diagnostics" starts the exe beside the app. If it is missing, show a
+      message with the download link from this repo's releases.
+- [ ] Embedded shell: a thin shell over the same core crate, not a copy of the diagnostic code.
 
 ## Done when
 
-- The diagnostic zip downloads from a GitHub release and runs without the dev checkout.
-- From an installed NoteCraft, Help > Run diagnostics opens the launcher and starts NoteCraft.
+- Help > Run diagnostics works from an installed desktop NoteCraft.
+- The standalone download runs with no dev checkout and no working app.
+- Both report the same diagnostic core version.
+- Updating the diagnostic is: release here, then bump `diagnostic.lock` and the core crate pin
+  in `notecraft`. Nothing else.
 - The log file lands next to the exe, as today.
-
-## Recommendation (owner, 2026-12-17)
-
-Desktop only (Windows, macOS, Linux, FreeBSD). Embed the diagnostic in the
-app and keep this repo as the standalone installer, both over one shared
-core crate, so there is no circular dependency. Full text:
-[RECOMMENDATION-shipping-the-diagnostic.md](RECOMMENDATION-shipping-the-diagnostic.md).
