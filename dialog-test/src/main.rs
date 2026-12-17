@@ -1,89 +1,19 @@
-// NoteCraft Diagnostic (dialog test).
-// Custom header (can be switched to the native title bar), a resizable Welcome dialog with
-// theme support, and a diagnostics panel. Every event is logged to probe-log.txt next to the exe.
+// NoteCraft Diagnostic: the main test window.
+// Custom header (switchable to the native title bar), a diagnostics panel with switches, and a
+// Tests menu. The first-time use dialog is a separate test (first_time.rs), opened from the menu.
+// Telemetry goes to probe-log.txt next to the exe (telemetry.rs).
 #![windows_subsystem = "windows"]
 
-use eframe::egui::{self, Color32, RichText, Sense, Stroke, ViewportCommand, WindowLevel};
-use std::fs::{File, OpenOptions};
-use std::io::Write;
-use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+mod first_time;
+mod telemetry;
+mod theme;
 
-// ---------- telemetry ----------
-
-static LOG: OnceLock<Mutex<Option<File>>> = OnceLock::new();
-static START: OnceLock<Instant> = OnceLock::new();
-
-fn log_path() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|d| d.join("probe-log.txt")))
-        .unwrap_or_else(|| PathBuf::from("probe-log.txt"))
-}
-
-fn log_init(header: &[String]) {
-    let file = OpenOptions::new().create(true).write(true).truncate(true).open(log_path()).ok();
-    let _ = LOG.set(Mutex::new(file));
-    for h in header {
-        log("START", h.clone());
-    }
-}
-
-// One line per event: wall clock (unix ms), elapsed ms since start, category, detail.
-fn log(cat: &str, detail: impl AsRef<str>) {
-    let unix = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    let elapsed = START.get_or_init(Instant::now).elapsed().as_millis();
-    let line = format!("{unix} +{elapsed:>8}ms {cat:<7} {}\n", detail.as_ref());
-    if let Some(m) = LOG.get() {
-        if let Ok(mut guard) = m.lock() {
-            if let Some(f) = guard.as_mut() {
-                let _ = f.write_all(line.as_bytes());
-                let _ = f.flush();
-            }
-        }
-    }
-}
-
-// ---------- theme ----------
-
-#[derive(Clone, Copy, PartialEq)]
-enum Theme {
-    Dark,
-    Light,
-}
-
-struct Pal {
-    bg: Color32,
-    header: Color32,
-    text: Color32,
-    dim: Color32,
-    accent: Color32,
-    card: Color32,
-}
-
-fn pal(t: Theme) -> Pal {
-    match t {
-        Theme::Dark => Pal {
-            bg: Color32::from_rgb(0x1b, 0x18, 0x22),
-            header: Color32::from_rgb(0x2a, 0x22, 0x38),
-            text: Color32::from_rgb(0xe8, 0xe4, 0xf0),
-            dim: Color32::from_rgb(0x9a, 0x92, 0xa8),
-            accent: Color32::from_rgb(0xb0, 0x8c, 0xe6),
-            card: Color32::from_rgb(0x20, 0x1c, 0x2a),
-        },
-        Theme::Light => Pal {
-            bg: Color32::from_rgb(0xf6, 0xf4, 0xfa),
-            header: Color32::from_rgb(0xe9, 0xe3, 0xf5),
-            text: Color32::from_rgb(0x22, 0x1d, 0x2b),
-            dim: Color32::from_rgb(0x6c, 0x64, 0x78),
-            accent: Color32::from_rgb(0x7a, 0x4f, 0xc4),
-            card: Color32::from_rgb(0xff, 0xff, 0xff),
-        },
-    }
-}
-
-// ---------- app ----------
+use eframe::egui::{self, RichText, Sense, ViewportCommand, WindowLevel};
+use first_time::FirstTime;
+use std::process::Command;
+use std::time::{Duration, Instant};
+use telemetry::log;
+use theme::{pal, Pal, Theme};
 
 const TABS: [&str; 7] = ["File", "Home", "Insert", "Draw", "History", "Review", "View"];
 
@@ -95,8 +25,7 @@ struct App {
     continuous: bool,
     renderer: String,         // renderer this process runs with
     pending_renderer: String, // renderer selected in the diagnostics panel
-    dialog_open: bool,
-    step: u32,
+    first_time: FirstTime,
     tab: usize,
     last_rects: String,
     // perf telemetry
@@ -107,9 +36,22 @@ struct App {
 }
 
 impl App {
-    fn toggle_theme(&mut self) {
-        self.theme = if self.theme == Theme::Dark { Theme::Light } else { Theme::Dark };
-        log("THEME", if self.theme == Theme::Dark { "dark" } else { "light" });
+    fn set_theme(&mut self, t: Theme) {
+        self.theme = t;
+        log("THEME", t.name());
+    }
+
+    fn open_first_time(&mut self) {
+        self.first_time.start();
+    }
+
+    fn tests_menu(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        ui.menu_button(RichText::new("Tests").color(p.dim), |ui| {
+            if ui.button("First-time use dialog").clicked() {
+                self.open_first_time();
+                ui.close();
+            }
+        });
     }
 
     fn diagnostics(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Pal) {
@@ -141,19 +83,16 @@ impl App {
         ui.add_space(8.0);
 
         if ui.button(if self.theme == Theme::Dark { "Switch to Light" } else { "Switch to Dark" }).clicked() {
-            self.toggle_theme();
+            self.set_theme(self.theme.toggled());
         }
-        if ui.button("Reset dialog").clicked() {
-            self.dialog_open = true;
-            self.step = 0;
-            log("DIALOG", "reset");
+        if ui.button("Run first-time dialog").clicked() {
+            self.open_first_time();
         }
         if ui.button("Add marker to log").clicked() {
             log("MARK", "user marker");
         }
         if ui.button("Open log folder").clicked() {
-            let path = log_path();
-            let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+            let _ = Command::new("explorer").arg(format!("/select,{}", telemetry::log_path().display())).spawn();
             log("EVENT", "open log folder");
         }
 
@@ -166,7 +105,7 @@ impl App {
         if self.pending_renderer != self.renderer && ui.button("Restart with selected renderer").clicked() {
             log("RESTART", format!("{} -> {}", self.renderer, self.pending_renderer));
             if let Ok(exe) = std::env::current_exe() {
-                let _ = std::process::Command::new(exe).args(["--renderer", &self.pending_renderer]).spawn();
+                let _ = Command::new(exe).args(["--renderer", &self.pending_renderer]).spawn();
             }
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
@@ -221,7 +160,7 @@ impl eframe::App for App {
             log("CLICK", format!("pointer={pos:?}"));
         }
 
-        // Custom header: drag, double-click to maximize, window buttons, theme toggle.
+        // Custom header: drag, double-click to maximize, Tests menu, window buttons, theme toggle.
         if self.custom_header {
             egui::Panel::top("title")
                 .exact_size(30.0)
@@ -241,6 +180,8 @@ impl eframe::App for App {
                         ui.label(RichText::new("NoteCraft").color(p.text).strong());
                         ui.add_space(8.0);
                         ui.label(RichText::new("Diagnostic").color(p.dim));
+                        ui.add_space(8.0);
+                        self.tests_menu(ui, &p);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.add(egui::Button::new(RichText::new("X").color(p.text)).frame(false)).clicked() {
                                 log("CLOSE", "header X clicked");
@@ -257,7 +198,7 @@ impl eframe::App for App {
                             }
                             let moon = if self.theme == Theme::Dark { "Light" } else { "Dark" };
                             if ui.add(egui::Button::new(RichText::new(moon).color(p.dim)).frame(false)).clicked() {
-                                self.toggle_theme();
+                                self.set_theme(self.theme.toggled());
                             }
                         });
                     });
@@ -289,36 +230,10 @@ impl eframe::App for App {
                         egui::ScrollArea::vertical().show(ui, |ui| self.diagnostics(ui, &ctx, &p));
                     });
 
-                // The dialog fills all remaining space, so resizing the window resizes the card too.
-                if self.dialog_open {
-                    egui::Frame::new()
-                        .fill(p.card)
-                        .stroke(Stroke::new(1.0, p.accent))
-                        .inner_margin(egui::Margin::same(16))
-                        .show(ui, |ui| {
-                            ui.set_min_size(ui.available_size());
-                            ui.label(RichText::new("Welcome to NoteCraft").color(p.text).strong().size(18.0));
-                            ui.add_space(8.0);
-                            ui.label(RichText::new("Notes as plain files, in plain folders.").color(p.text));
-                            ui.add_space(8.0);
-                            ui.label(RichText::new(format!("Step {} of 3", self.step + 1)).color(p.dim));
-                            ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
-                                let next = ui.add_sized(
-                                    [110.0, 32.0],
-                                    egui::Button::new(RichText::new("Next").color(Color32::WHITE)).fill(p.accent),
-                                );
-                                if next.clicked() {
-                                    self.step += 1;
-                                    log("NEXT", format!("step={} rect={:?}", self.step, next.rect));
-                                    if self.step >= 3 {
-                                        self.dialog_open = false;
-                                        log("DIALOG", "closed after step 3");
-                                    }
-                                }
-                            });
-                        });
+                if self.first_time.open {
+                    self.first_time.ui(ui, &p);
                 } else {
-                    ui.label(RichText::new("Dialog closed. Use Reset dialog in the diagnostics panel.").color(p.dim));
+                    ui.label(RichText::new("No test running. Open Tests > First-time use dialog.").color(p.dim));
                 }
             });
     }
@@ -333,12 +248,12 @@ fn main() -> eframe::Result {
         .unwrap_or_else(|| "wgpu".to_string());
 
     let custom_header = true;
-    log_init(&[
+    telemetry::init(&[
         format!("NoteCraft Diagnostic v{}", env!("CARGO_PKG_VERSION")),
         format!("os={} arch={}", std::env::consts::OS, std::env::consts::ARCH),
         format!("pid={} exe={:?}", std::process::id(), std::env::current_exe().ok()),
         format!("args={:?} renderer={renderer} custom_header={custom_header}", args),
-        format!("log={}", log_path().display()),
+        format!("log={}", telemetry::log_path().display()),
     ]);
     std::panic::set_hook(Box::new(|info| log("PANIC", info.to_string())));
 
@@ -365,8 +280,7 @@ fn main() -> eframe::Result {
                 continuous: false,
                 renderer: renderer.clone(),
                 pending_renderer: renderer.clone(),
-                dialog_open: true,
-                step: 0,
+                first_time: FirstTime::default(),
                 tab: 1,
                 last_rects: String::new(),
                 last_perf: Instant::now(),
