@@ -1,6 +1,6 @@
 @echo off
-rem Builds the Rust sample (sample\) and runs it on this machine. The signed .app for Apple is built by
-rem scripts\build-app.sh in the notary workflow, not here.
+rem Builds the NoteCraft launcher (dialog-test\) and opens its window. The launcher starts the
+rem real NoteCraft app. The notary sample is run-notary.cmd.
 setlocal
 cd /d "%~dp0"
 
@@ -11,12 +11,13 @@ if errorlevel 1 (
 )
 
 echo === Build ===
-cargo build --manifest-path sample\Cargo.toml --release --bins
+cargo build --manifest-path dialog-test\Cargo.toml --release
 if errorlevel 1 (
   echo ERROR: build failed.
   exit /b 1
 )
 
-echo === Run ===
-sample\target\release\notarydiag.exe
-exit /b %errorlevel%
+echo === Open ===
+rem "start" opens the window and returns at once, so this console can close.
+start "" "dialog-test\target\release\nc-dialog-themes.exe"
+exit /b 0
