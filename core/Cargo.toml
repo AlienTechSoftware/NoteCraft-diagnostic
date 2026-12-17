@@ -1,0 +1,8 @@
+[package]
+name = "diagnostic-core"
+version = "0.1.0"
+edition = "2024"
+description = "Shared core of the NoteCraft diagnostic: theme (copied from NoteCraft) and telemetry log."
+
+[dependencies]
+egui = "0.38.0"

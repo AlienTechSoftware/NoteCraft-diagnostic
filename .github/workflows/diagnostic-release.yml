@@ -1,0 +1,31 @@
+# Builds the NoteCraft Diagnostic zip and attaches it to a GitHub release.
+# Manual only for now (open question in docs/work: manual or on every tag).
+name: Diagnostic release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version for the zip name and the release tag, for example 0.1.0"
+        required: true
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: cargo build --manifest-path dialog-test/Cargo.toml --release
+      - name: Package
+        shell: pwsh
+        run: |
+          $stage = "stage/NoteCraft-Diagnostic-${{ inputs.version }}"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item dialog-test/target/release/nc-dialog-themes.exe "$stage/NoteCraft-Diagnostic.exe"
+          Copy-Item dialog-test/README.md "$stage/README.md"
+          Compress-Archive -Path $stage -DestinationPath "NoteCraft-Diagnostic-${{ inputs.version }}.zip"
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: gh release create "v${{ inputs.version }}" "NoteCraft-Diagnostic-${{ inputs.version }}.zip" --title "NoteCraft Diagnostic ${{ inputs.version }}" --notes "Windows build. Standalone launcher: put it beside notecraft.exe or set NOTECRAFT_EXE."
