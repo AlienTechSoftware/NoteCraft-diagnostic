@@ -5,9 +5,7 @@
 // Every step is logged to probe-log.txt.
 #![windows_subsystem = "windows"]
 
-mod telemetry;
-#[allow(dead_code)]
-mod theme;
+use diagnostic_core::{telemetry, theme};
 
 use eframe::egui::{self, Color32, Rect, Sense, Stroke, Ui, ViewportCommand, vec2};
 use std::process::{Child, Command};
