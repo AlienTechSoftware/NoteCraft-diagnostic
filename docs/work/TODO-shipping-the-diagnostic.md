@@ -91,6 +91,36 @@ repository boundary.
       message with the download link from this repo's releases.
 - [ ] Embedded shell: a thin shell over the same core crate, not a copy of the diagnostic code.
 
+## Scope, from issue #1 and its comment (2026-12-17)
+
+The diagnostic is two things, both in this plan:
+
+- **A dialog inside NoteCraft** (embedded shell): the in-app diagnostic and report flow, reached
+  from a support menu.
+- **A standalone tool** (this repo): the launcher and the same report bundle, for when the app
+  will not start.
+
+Neither alone ships the feature. Issue #1 (in-app "Report a bug" with a screenshot selfie and
+annotation) is part of the diagnostic, not a separate feature.
+
+### Report-a-bug, in the core crate
+
+- [ ] Report bundle format in `core/`: version, platform, log excerpt, window facts, and an
+      optional screenshot with annotations. Versioned, so the app and the standalone write the same file.
+- [ ] Private by default: the user reviews the annotated image before anything leaves the machine.
+      Redact paths and names from the log. Notebook content is attached only when ticked.
+- [ ] Offline queue: a report written without network waits and is sent on Retry.
+- [ ] Public route: a prefilled GitHub issue draft. No tickets server (per the issue #1 proposal).
+- [ ] Annotation: a simple draw-over tool on the screenshot (rectangle, arrow, text).
+
+### Support menu and the Discord button (NoteCraft, blocked on the owner's decisions)
+
+- [ ] Hide the Discord button from the header into a support menu, as SolidCraft does (issue
+      comment from Discord feedback, Dec 15).
+- [ ] The support menu holds: Documentation, Run diagnostics, Report an issue, Join the Discord.
+- [ ] Both NoteCraft PRs (diagnostic tool here, integration in `notecraft`) are needed together;
+      the `notecraft` PR is the menu and the embedded shell.
+
 ## Done when
 
 - Help > Run diagnostics works from an installed desktop NoteCraft.
@@ -99,3 +129,4 @@ repository boundary.
 - Updating the diagnostic is: release here, then bump `diagnostic.lock` and the core crate pin
   in `notecraft`. Nothing else.
 - The log file lands next to the exe, as today.
+- A bug report can be written, reviewed, and sent (or queued offline) from both the app and the standalone.
