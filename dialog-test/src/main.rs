@@ -1,295 +1,304 @@
-// NoteCraft Diagnostic: the main test window.
-// Custom header (switchable to the native title bar), a diagnostics panel with switches, and a
-// Tests menu. The first-time use dialog is a separate test (first_time.rs), opened from the menu.
-// Telemetry goes to probe-log.txt next to the exe (telemetry.rs).
+// NoteCraft Diagnostic: a launcher for the real NoteCraft app.
+// This window copies NoteCraft's look (its colour band, window buttons, Light/Dark theme and logo,
+// from notecraft-assets). It starts the real NoteCraft app as a child process, so NoteCraft's own
+// UI and first-run dialog are what gets tested. Every step is logged to probe-log.txt.
 #![windows_subsystem = "windows"]
 
-mod first_time;
 mod telemetry;
-mod theme;
 
-use eframe::egui::{self, RichText, Sense, ViewportCommand, WindowLevel};
-use first_time::FirstTime;
-use std::process::Command;
-use std::time::{Duration, Instant};
+use eframe::egui::{self, Color32, Stroke, Visuals, ViewportCommand};
+use std::process::{Child, Command};
+use std::time::Duration;
 use telemetry::log;
-use theme::{pal, Pal, Theme};
 
-const TABS: [&str; 7] = ["File", "Home", "Insert", "Draw", "History", "Review", "View"];
+const DEFAULT_EXE: &str = r"C:\dev\p-NoteCraft\.repos\artcraft-android\source\notecraft\target\release\notecraft.exe";
+const LOGO_64: &[u8] = include_bytes!("../assets/notecraft-64.png");
+const LOGO_256: &[u8] = include_bytes!("../assets/notecraft-256.png");
+
+/// NoteCraft's colours, from notecraft-assets shared/brand/colors.md (website tokens).
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Light,
+    Dark,
+}
+
+struct Pal {
+    band: Color32,
+    band_text: Color32,
+    panel: Color32,
+    editor: Color32,
+    text: Color32,
+    dim: Color32,
+    accent: Color32,
+    on_accent: Color32,
+    close: Color32,
+    hover: Color32,
+}
+
+fn pal(mode: Mode) -> Pal {
+    match mode {
+        Mode::Dark => Pal {
+            band: Color32::from_rgb(0x5e, 0x4a, 0x7b),
+            band_text: Color32::from_rgb(0xec, 0xe8, 0xf5),
+            panel: Color32::from_rgb(0x1b, 0x19, 0x22),
+            editor: Color32::from_rgb(0x14, 0x12, 0x1a),
+            text: Color32::from_rgb(0xec, 0xe8, 0xf5),
+            dim: Color32::from_rgb(0xa9, 0xa1, 0xb8),
+            accent: Color32::from_rgb(0xb0, 0x85, 0xe8),
+            on_accent: Color32::from_rgb(0x14, 0x12, 0x1a),
+            close: Color32::from_rgb(196, 43, 28),
+            hover: Color32::from_rgb(0x7b, 0x6b, 0x93),
+        },
+        Mode::Light => Pal {
+            band: Color32::from_rgb(0x6e, 0x3f, 0xa6),
+            band_text: Color32::WHITE,
+            panel: Color32::from_rgb(0xf7, 0xf7, 0xf9),
+            editor: Color32::WHITE,
+            text: Color32::from_rgb(0x1e, 0x1a, 0x2b),
+            dim: Color32::from_rgb(0x5f, 0x58, 0x6e),
+            accent: Color32::from_rgb(0x7a, 0x45, 0xb8),
+            on_accent: Color32::WHITE,
+            close: Color32::from_rgb(196, 43, 28),
+            hover: Color32::from_rgb(0x88, 0x62, 0xb6),
+        },
+    }
+}
 
 struct App {
-    theme: Theme,
-    custom_header: bool,
-    always_on_top: bool,
-    resizable: bool,
-    continuous: bool,
-    renderer: String,         // renderer this process runs with
-    pending_renderer: String, // renderer selected in the diagnostics panel
-    first_time: FirstTime,
-    tab: usize,
-    last_rects: String,
-    // perf telemetry
-    last_perf: Instant,
-    frames: u32,
-    dt_sum_ms: f64,
-    dt_max_ms: f64,
+    mode: Mode,
+    exe: String,
+    child: Option<(u32, Child)>,
+    status: String,
 }
 
 impl App {
-    fn set_theme(&mut self, t: Theme) {
-        self.theme = t;
-        log("THEME", t.name());
+    fn apply_visuals(&self, ctx: &egui::Context) {
+        let p = pal(self.mode);
+        let mut v = if self.mode == Mode::Dark { Visuals::dark() } else { Visuals::light() };
+        v.panel_fill = p.panel;
+        v.window_fill = p.panel;
+        v.extreme_bg_color = p.editor;
+        v.hyperlink_color = p.accent;
+        v.selection.bg_fill = p.accent.gamma_multiply(0.4);
+        v.selection.stroke = Stroke::new(1.0, p.accent);
+        v.widgets.hovered.bg_fill = p.hover.gamma_multiply(0.35);
+        v.widgets.hovered.weak_bg_fill = p.hover.gamma_multiply(0.35);
+        ctx.set_visuals(v);
     }
 
-    fn open_first_time(&mut self) {
-        self.first_time.start();
+    fn set_mode(&mut self, ctx: &egui::Context, mode: Mode) {
+        self.mode = mode;
+        self.apply_visuals(ctx);
+        log("THEME", if mode == Mode::Dark { "dark" } else { "light" });
     }
 
-    fn tests_menu(&mut self, ui: &mut egui::Ui, p: &Pal) {
-        ui.menu_button(RichText::new("Tests").color(p.dim), |ui| {
-            if ui.button("First-time use dialog").clicked() {
-                self.open_first_time();
-                ui.close();
+    fn start(&mut self, first_use: bool) {
+        if self.child.is_some() {
+            self.status = "NoteCraft is already running. Stop it first.".into();
+            return;
+        }
+        let mut cmd = Command::new(&self.exe);
+        if first_use {
+            cmd.arg("--first-use");
+        }
+        // NoteCraft's run.cmd starts from its checkout root: exe is <root>\target\release\notecraft.exe.
+        if let Some(root) = std::path::Path::new(&self.exe).parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
+            cmd.current_dir(root);
+        }
+        match cmd.spawn() {
+            Ok(child) => {
+                let pid = child.id();
+                log("LAUNCH", format!("pid={pid} first_use={first_use} exe={}", self.exe));
+                self.status = format!("NoteCraft started (pid {pid}){}", if first_use { ", first-time use" } else { "" });
+                self.child = Some((pid, child));
             }
-        });
+            Err(e) => {
+                log("ERROR", format!("launch failed: {e} exe={}", self.exe));
+                self.status = format!("Could not start NoteCraft: {e}");
+            }
+        }
     }
 
-    fn diagnostics(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Pal) {
-        ui.label(RichText::new("Diagnostics").color(p.text).strong().size(15.0));
-        ui.add_space(6.0);
+    fn stop(&mut self) {
+        if let Some((pid, mut child)) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+            log("STOP", format!("pid={pid} stopped by user"));
+            self.status = format!("Stopped NoteCraft (pid {pid})");
+        }
+    }
 
-        let (inner, scale) = ctx.input(|i| (i.viewport().inner_rect, i.pixels_per_point));
-        ui.label(RichText::new(format!("renderer: {}", self.renderer)).color(p.dim));
-        ui.label(RichText::new(format!("inner: {}", inner.map(|r| format!("{:.0}x{:.0}", r.width(), r.height())).unwrap_or_default())).color(p.dim));
-        ui.label(RichText::new(format!("scale: {scale:.2}")).color(p.dim));
-        ui.add_space(10.0);
+    /// Notices when NoteCraft closes on its own and logs the exit code.
+    fn poll(&mut self) {
+        let finished = match self.child.as_mut() {
+            Some((pid, child)) => match child.try_wait() {
+                Ok(Some(code)) => Some((*pid, code.code())),
+                _ => None,
+            },
+            None => None,
+        };
+        if let Some((pid, code)) = finished {
+            log("EXIT", format!("notecraft pid={pid} code={code:?}"));
+            self.status = format!("NoteCraft closed (pid {pid}, code {code:?})");
+            self.child = None;
+        }
+    }
 
-        if ui.checkbox(&mut self.custom_header, "Custom header").changed() {
-            ctx.send_viewport_cmd(ViewportCommand::Decorations(!self.custom_header));
-            log("SETTING", format!("custom_header={} (decorations={})", self.custom_header, !self.custom_header));
+    /// NoteCraft's title band: logo, name, Light/Dark, and the window buttons. Empty band drags the window.
+    fn band(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Pal) {
+        let row = ui.max_rect();
+        let handle = ui.interact(row, ui.scope_id().with("band-handle"), egui::Sense::click_and_drag());
+        if handle.drag_started_by(egui::PointerButton::Primary) {
+            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
-        if ui.checkbox(&mut self.always_on_top, "Always on top").changed() {
-            let level = if self.always_on_top { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal };
-            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(level));
-            log("SETTING", format!("always_on_top={}", self.always_on_top));
-        }
-        if ui.checkbox(&mut self.resizable, "Resizable").changed() {
-            ctx.send_viewport_cmd(ViewportCommand::Resizable(self.resizable));
-            log("SETTING", format!("resizable={}", self.resizable));
-        }
-        if ui.checkbox(&mut self.continuous, "Continuous repaint").changed() {
-            log("SETTING", format!("continuous_repaint={}", self.continuous));
-        }
-        ui.add_space(8.0);
-
-        if ui.button(if self.theme == Theme::Dark { "Switch to Light" } else { "Switch to Dark" }).clicked() {
-            self.set_theme(self.theme.toggled());
-        }
-        if ui.button("Run first-time dialog").clicked() {
-            self.open_first_time();
-        }
-        if ui.button("Add marker to log").clicked() {
-            log("MARK", "user marker");
-        }
-        if ui.button("Open log folder").clicked() {
-            let _ = Command::new("explorer").arg(format!("/select,{}", telemetry::log_path().display())).spawn();
-            log("EVENT", "open log folder");
+        if handle.double_clicked() {
+            let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
         }
 
-        ui.add_space(10.0);
-        ui.label(RichText::new("Renderer (restarts app)").color(p.dim));
-        ui.horizontal(|ui| {
-            ui.radio_value(&mut self.pending_renderer, "wgpu".to_string(), "wgpu");
-            ui.radio_value(&mut self.pending_renderer, "glow".to_string(), "glow");
+        ui.horizontal_centered(|ui| {
+            ui.add_space(8.0);
+            ui.add(egui::Image::from_bytes("bytes://notecraft-logo-64", LOGO_64).fit_to_exact_size(egui::vec2(18.0, 18.0)));
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new("NoteCraft Diagnostic").color(p.band_text).size(12.5));
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                for kind in ["Close", "Maximize", "Minimize"] {
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(46.0, 30.0), egui::Sense::click());
+                    let painter = ui.painter_at(rect);
+                    if resp.hovered() {
+                        let fill = if kind == "Close" { p.close } else { p.hover };
+                        painter.rect_filled(rect, 0.0, fill);
+                    }
+                    let c = rect.center();
+                    let stroke = Stroke::new(1.0, p.band_text);
+                    match kind {
+                        "Close" => {
+                            painter.line_segment([c + egui::vec2(-5.0, -5.0), c + egui::vec2(5.0, 5.0)], stroke);
+                            painter.line_segment([c + egui::vec2(-5.0, 5.0), c + egui::vec2(5.0, -5.0)], stroke);
+                        }
+                        "Maximize" => {
+                            painter.rect_stroke(egui::Rect::from_center_size(c, egui::vec2(10.0, 10.0)), 0.0, stroke, egui::StrokeKind::Inside);
+                        }
+                        _ => {
+                            painter.line_segment([c + egui::vec2(-5.0, 4.0), c + egui::vec2(5.0, 4.0)], stroke);
+                        }
+                    }
+                    if resp.on_hover_text(kind).clicked() {
+                        match kind {
+                            "Close" => {
+                                log("CLOSE", "window close button");
+                                ctx.send_viewport_cmd(ViewportCommand::Close);
+                            }
+                            "Maximize" => ctx.send_viewport_cmd(ViewportCommand::Maximized(!max)),
+                            _ => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
+                        }
+                    }
+                }
+                ui.add_space(4.0);
+                let label = if self.mode == Mode::Dark { "Light" } else { "Dark" };
+                if ui.add(egui::Button::new(egui::RichText::new(label).color(p.band_text)).frame(false)).clicked() {
+                    let next = if self.mode == Mode::Dark { Mode::Light } else { Mode::Dark };
+                    self.set_mode(ctx, next);
+                }
+            });
         });
-        if self.pending_renderer != self.renderer && ui.button("Restart with selected renderer").clicked() {
-            log("RESTART", format!("{} -> {}", self.renderer, self.pending_renderer));
-            if let Ok(exe) = std::env::current_exe() {
-                let _ = Command::new(exe).args(["--renderer", &self.pending_renderer]).spawn();
-            }
-            ctx.send_viewport_cmd(ViewportCommand::Close);
-        }
     }
 }
 
 impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let (outer, inner, max, scale, close_req) = ctx.input(|i| {
-            let v = i.viewport();
-            (v.outer_rect, v.inner_rect, v.maximized, i.pixels_per_point, v.close_requested())
-        });
-        let rects = format!("outer={outer:?} inner={inner:?} maximized={max:?} scale={scale:.2}");
-        if rects != self.last_rects {
-            log("RECT", &rects);
-            self.last_rects = rects;
-        }
-        if close_req {
-            log("CLOSE", "close requested");
-        }
-
-        // Frame timing, once every 5 s.
-        let dt_ms = ctx.input(|i| i.stable_dt) as f64 * 1000.0;
-        self.frames += 1;
-        self.dt_sum_ms += dt_ms;
-        self.dt_max_ms = self.dt_max_ms.max(dt_ms);
-        if self.last_perf.elapsed() >= Duration::from_secs(5) {
-            let avg = self.dt_sum_ms / self.frames.max(1) as f64;
-            log(
-                "PERF",
-                format!("frames={} avg_ms={:.2} max_ms={:.2} fps={:.1}", self.frames, avg, self.dt_max_ms, 1000.0 / avg.max(0.001)),
-            );
-            self.frames = 0;
-            self.dt_sum_ms = 0.0;
-            self.dt_max_ms = 0.0;
-            self.last_perf = Instant::now();
-        }
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let p = pal(self.theme);
+        let p = pal(self.mode);
+        ctx.request_repaint_after(Duration::from_millis(500));
 
-        if self.continuous {
-            ctx.request_repaint();
-        } else {
-            ctx.request_repaint_after(Duration::from_millis(250));
-        }
-
-        if ctx.input(|i| i.pointer.primary_clicked()) {
-            let pos = ctx.input(|i| i.pointer.interact_pos());
-            log("CLICK", format!("pointer={pos:?}"));
-        }
-
-        // Custom header: drag, double-click to maximize, Tests menu, window buttons, theme toggle.
-        if self.custom_header {
-            egui::Panel::top("title")
-                .exact_size(30.0)
-                .frame(egui::Frame::new().fill(p.header).inner_margin(egui::Margin::symmetric(8, 0)))
-                .show(ui, |ui| {
-                    let band = ui.max_rect();
-                    let drag = ui.interact(band, ui.scope_id().with("drag"), Sense::click_and_drag());
-                    if drag.double_clicked() {
-                        let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
-                        log("HEADER", format!("double-click maximize={}", !max));
-                    } else if drag.drag_started_by(egui::PointerButton::Primary) {
-                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                        log("HEADER", "drag start");
-                    }
-                    ui.horizontal_centered(|ui| {
-                        ui.label(RichText::new("NoteCraft").color(p.text).strong());
-                        ui.add_space(8.0);
-                        ui.label(RichText::new("Diagnostic").color(p.dim));
-                        ui.add_space(8.0);
-                        self.tests_menu(ui, &p);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(egui::Button::new(RichText::new("X").color(p.text)).frame(false)).clicked() {
-                                log("CLOSE", "header X clicked");
-                                ctx.send_viewport_cmd(ViewportCommand::Close);
-                            }
-                            let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                            if ui.add(egui::Button::new(RichText::new(if max { "R" } else { "[]" }).color(p.text)).frame(false)).clicked() {
-                                ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
-                                log("HEADER", format!("maximize={}", !max));
-                            }
-                            if ui.add(egui::Button::new(RichText::new("-").color(p.text)).frame(false)).clicked() {
-                                log("HEADER", "minimize");
-                                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-                            }
-                            let moon = if self.theme == Theme::Dark { "Light" } else { "Dark" };
-                            if ui.add(egui::Button::new(RichText::new(moon).color(p.dim)).frame(false)).clicked() {
-                                self.set_theme(self.theme.toggled());
-                            }
-                        });
-                    });
-                });
-
-            egui::Panel::top("tabs")
-                .exact_size(26.0)
-                .frame(egui::Frame::new().fill(p.header).inner_margin(egui::Margin::symmetric(8, 0)))
-                .show(ui, |ui| {
-                    ui.horizontal_centered(|ui| {
-                        for (i, name) in TABS.iter().enumerate() {
-                            let color = if i == self.tab { p.accent } else { p.dim };
-                            if ui.add(egui::Button::new(RichText::new(*name).color(color)).frame(false)).clicked() {
-                                self.tab = i;
-                                log("TAB", *name);
-                            }
-                        }
-                    });
-                });
-        }
+        egui::Panel::top("band")
+            .exact_size(30.0)
+            .frame(egui::Frame::new().fill(p.band))
+            .show(ui, |ui| self.band(ui, &ctx, &p));
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::same(12)))
+            .frame(egui::Frame::new().fill(p.panel).inner_margin(egui::Margin::same(20)))
             .show(ui, |ui| {
-                egui::Panel::right("diag")
-                    .exact_size(260.0)
-                    .frame(egui::Frame::new().fill(p.header).inner_margin(egui::Margin::same(12)))
-                    .show(ui, |ui| {
-                        egui::ScrollArea::vertical().show(ui, |ui| self.diagnostics(ui, &ctx, &p));
-                    });
+                ui.add(egui::Image::from_bytes("bytes://notecraft-logo-256", LOGO_256).fit_to_exact_size(egui::vec2(72.0, 72.0)));
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("NoteCraft Diagnostic").color(p.text).strong().size(20.0));
+                ui.label(egui::RichText::new("Starts the real NoteCraft app. Its own window and first-run dialog are what gets tested.").color(p.dim));
+                ui.add_space(14.0);
 
-                if self.first_time.open {
-                    self.first_time.ui(ui, &p);
-                } else {
-                    ui.label(RichText::new("No test running. Open Tests > First-time use dialog.").color(p.dim));
-                }
+                ui.label(egui::RichText::new("NoteCraft executable").color(p.dim));
+                ui.add(egui::TextEdit::singleline(&mut self.exe).desired_width(f32::INFINITY));
+                ui.add_space(14.0);
+
+                ui.horizontal(|ui| {
+                    let first = egui::Button::new(egui::RichText::new("First-time use").color(p.on_accent).strong()).fill(p.accent);
+                    if ui.add_sized([180.0, 34.0], first).clicked() {
+                        log("EVENT", "start first-time use");
+                        self.start(true);
+                    }
+                    if ui.add_sized([150.0, 34.0], egui::Button::new(egui::RichText::new("Start normally").color(p.text))).clicked() {
+                        log("EVENT", "start normally");
+                        self.start(false);
+                    }
+                    if ui.add_sized([120.0, 34.0], egui::Button::new(egui::RichText::new("Stop").color(p.text))).clicked() {
+                        log("EVENT", "stop");
+                        self.stop();
+                    }
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Add marker to log").clicked() {
+                        log("MARK", "user marker");
+                        self.status = "Marker added to the log.".into();
+                    }
+                    if ui.button("Open log folder").clicked() {
+                        let _ = Command::new("explorer").arg(format!("/select,{}", telemetry::log_path().display())).spawn();
+                        log("EVENT", "open log folder");
+                    }
+                });
+
+                ui.add_space(16.0);
+                ui.separator();
+                ui.label(egui::RichText::new(&self.status).color(p.text).strong());
+                ui.label(egui::RichText::new(format!("Log: {}", telemetry::log_path().display())).color(p.dim).small());
             });
     }
 }
 
 fn main() -> eframe::Result {
-    let args: Vec<String> = std::env::args().collect();
-    let renderer = args
-        .windows(2)
-        .find(|w| w[0] == "--renderer")
-        .map(|w| w[1].clone())
-        .unwrap_or_else(|| "wgpu".to_string());
-
-    let custom_header = true;
+    let exe = std::env::var("NOTECRAFT_EXE").unwrap_or_else(|_| DEFAULT_EXE.to_string());
     telemetry::init(&[
         format!("NoteCraft Diagnostic v{}", env!("CARGO_PKG_VERSION")),
         format!("os={} arch={}", std::env::consts::OS, std::env::consts::ARCH),
-        format!("pid={} exe={:?}", std::process::id(), std::env::current_exe().ok()),
-        format!("args={:?} renderer={renderer} custom_header={custom_header}", args),
+        format!("pid={} notecraft_exe={exe}", std::process::id()),
         format!("log={}", telemetry::log_path().display()),
     ]);
     std::panic::set_hook(Box::new(|info| log("PANIC", info.to_string())));
 
-    let viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1000.0, 640.0])
-        .with_min_inner_size([520.0, 360.0])
-        .with_decorations(!custom_header)
-        .with_title("NoteCraft Diagnostic");
     let options = eframe::NativeOptions {
-        viewport,
-        renderer: if renderer == "glow" { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([640.0, 380.0])
+            .with_min_inner_size([520.0, 320.0])
+            .with_decorations(false)
+            .with_title("NoteCraft Diagnostic")
+            .with_icon(eframe::icon_data::from_png_bytes(LOGO_256).unwrap_or_default()),
         ..Default::default()
     };
-
     let result = eframe::run_native(
         "NoteCraft Diagnostic",
         options,
-        Box::new(move |_cc| {
-            Ok(Box::new(App {
-                theme: Theme::Dark,
-                custom_header,
-                always_on_top: false,
-                resizable: true,
-                continuous: false,
-                renderer: renderer.clone(),
-                pending_renderer: renderer.clone(),
-                first_time: FirstTime::default(),
-                tab: 1,
-                last_rects: String::new(),
-                last_perf: Instant::now(),
-                frames: 0,
-                dt_sum_ms: 0.0,
-                dt_max_ms: 0.0,
-            }))
+        Box::new(move |cc| {
+            egui_extras::install_image_loaders(&cc.egui_ctx);
+            let app = App { mode: Mode::Light, exe, child: None, status: "Ready.".into() };
+            app.apply_visuals(&cc.egui_ctx);
+            Ok(Box::new(app))
         }),
     );
-    log("EXIT", format!("result={}", if result.is_ok() { "ok" } else { "error" }));
+    log("EXIT", format!("diagnostic result={}", if result.is_ok() { "ok" } else { "error" }));
     result
 }
