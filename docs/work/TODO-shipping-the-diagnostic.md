@@ -28,6 +28,13 @@ from the owner before they start.
       and README as `NoteCraft-Diagnostic-<version>.zip`, attach it to a GitHub release.
 - [ ] Code signing for the exe, if the NoteCraft installer is signed (check with owner).
 - [ ] Smoke test in CI: the exe starts and writes `probe-log.txt` with a START line (no UI).
+- [ ] Collect the window-frame facts at start and log them: NoteCraft's `window_frame` setting
+      (read from `settings.toml` in `%APPDATA%\NoteCraft`), the graphics backends it will use
+      (OpenGL or DX12), the present mode, the GPU adapter name and driver, the Windows version and
+      DPI scale. Needed because NoteCraft forces the system title bar when OpenGL may be used
+      (PR #1014, issue #805), so the setting alone does not explain the double header.
+- [ ] Have the launcher read NoteCraft's own `notecraft.log` for the `present mode` and start-up lines,
+      so reports include what NoteCraft itself logged.
 
 ## NoteCraft changes (blocked on the owner's decisions)
 
