@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  NoteCraft Diagnostic standalone MSI (WiX v5.0.2, same toolset as NoteCraft's installer).
+  Built by the Windows job of .github/workflows/diagnostic-release.yml:
+
+    wix build packaging/windows/diagnostic.wxs -arch x64 -d Version=0.0.38 -d BinDir=... -o out.msi
+
+  Per-machine install into Program Files with a Start menu shortcut. This is the standalone
+  support app only; the in-app diagnostic ships inside NoteCraft from the core crate.
+
+  UpgradeCode and the component GUIDs belong to this product alone. Never change the UpgradeCode
+  after the first public release.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="NoteCraft Diagnostic"
+      Manufacturer="AlienTech Software"
+      Version="$(var.Version)"
+      UpgradeCode="94DF0B19-1155-45C5-85B9-09C8EE765ECD"
+      Scope="perMachine"
+      Compressed="yes"
+      Language="1033">
+    <SummaryInformation Description="NoteCraft Diagnostic: launches NoteCraft and collects a support report" Manufacturer="AlienTech Software" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of NoteCraft Diagnostic is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="NoteCraft Diagnostic">
+        <Component Id="DiagnosticExe" Guid="C935BC53-89A6-4E4E-B132-872C577C497B">
+          <File Id="DiagnosticExeFile" Source="$(var.BinDir)\NoteCraft-Diagnostic.exe" KeyPath="yes" />
+        </Component>
+        <Component Id="DiagnosticReadme" Guid="97C1CC04-6483-4CE1-B955-806A9438215A">
+          <File Id="DiagnosticReadmeFile" Source="$(var.BinDir)\README.md" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="565AE3B3-501C-46D1-800B-484E9494048E">
+        <Shortcut Id="DiagnosticShortcut" Name="NoteCraft Diagnostic" Target="[INSTALLFOLDER]NoteCraft-Diagnostic.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\AlienTech Software\NoteCraft Diagnostic" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="NoteCraft Diagnostic" Level="1">
+      <ComponentRef Id="DiagnosticExe" />
+      <ComponentRef Id="DiagnosticReadme" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>

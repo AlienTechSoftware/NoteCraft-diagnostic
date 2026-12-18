@@ -2,7 +2,7 @@
 # GitHub release. Manual only. The version input must match dialog-test/Cargo.toml (core snaps to
 # NoteCraft's version, so the two must agree before a release is cut).
 #
-# Platforms: Windows x64, macOS universal (signed and notarized), Linux x64, FreeBSD x64.
+# Platforms: Windows x64 (zip and MSI), macOS universal (signed and notarized), Linux x64, FreeBSD x64.
 name: Diagnostic release
 on:
   workflow_dispatch:
@@ -45,10 +45,23 @@ jobs:
           Copy-Item dialog-test/README.md "stage/$name/README.md"
           Compress-Archive -Path "stage/$name" -DestinationPath "$name.zip"
           Get-FileHash "$name.zip" -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $name.zip" } | Out-File -Encoding ascii "$name.zip.sha256"
+      - name: Build the MSI (WiX v5, standalone support app only)
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          $name = "NoteCraft-Diagnostic-${{ inputs.version }}-windows-x64"
+          wix build packaging/windows/diagnostic.wxs -arch x64 `
+            -d "Version=${{ inputs.version }}" `
+            -d "BinDir=$PWD\stage\$name" `
+            -o "$name.msi"
+          Remove-Item -Force -ErrorAction SilentlyContinue "$name.wixpdb"
+          Get-FileHash "$name.msi" -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $name.msi" } | Out-File -Encoding ascii "$name.msi.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: NoteCraft-Diagnostic-*.zip*
+          path: |
+            NoteCraft-Diagnostic-*.zip*
+            NoteCraft-Diagnostic-*.msi*
           if-no-files-found: error
 
   linux:
@@ -193,5 +206,5 @@ jobs:
           cat *.sha256 > SHA256SUMS.txt
           gh release create "v${{ inputs.version }}" --target "$GITHUB_SHA" \
             --title "NoteCraft Diagnostic ${{ inputs.version }}" \
-            --notes "Standalone diagnostic for NoteCraft ${{ inputs.version }}. Windows x64, macOS universal (signed and notarized), Linux x64, FreeBSD x64. SHA256SUMS.txt lists the checksums; diagnostic.lock in NoteCraft pins them." \
-            *.zip *.tar.gz SHA256SUMS.txt
+            --notes "Standalone diagnostic for NoteCraft ${{ inputs.version }}. Windows x64 (zip and MSI), macOS universal (signed and notarized), Linux x64, FreeBSD x64. SHA256SUMS.txt lists the checksums; diagnostic.lock in NoteCraft pins them." \
+            *.zip *.msi *.tar.gz SHA256SUMS.txt
