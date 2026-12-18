@@ -1,15 +1,18 @@
-// NoteCraft Diagnostic: a launcher for the real NoteCraft app.
-// The window uses NoteCraft's own theme code (theme.rs, copied unchanged from crates/ui-egui):
-// the same 14 themes, the same band and the same theme picker. It starts the real NoteCraft app
-// as a child process, so NoteCraft's own UI and first-run dialog are what gets tested.
-// Every step is logged to probe-log.txt.
+// NoteCraft Diagnostic: a launcher and support tool for the real NoteCraft app.
+// Three tabs: Start / Stop, Debug, and Issue (a support report). The window copies NoteCraft's
+// look: its colours, logo, band and theme picker (theme.rs, from crates/ui-egui).
+// It starts NoteCraft as a child process, so NoteCraft's own UI is what gets tested.
+// Every step is logged to probe-log.txt. Nothing is sent anywhere by this tool.
 #![windows_subsystem = "windows"]
+
+mod support;
 
 use diagnostic_core::{telemetry, theme};
 
 use eframe::egui::{self, Color32, Rect, Sense, Stroke, Ui, ViewportCommand, vec2};
 use std::process::{Child, Command};
 use std::time::Duration;
+use support::Issue;
 use telemetry::log;
 use theme::{Accent, Mode, Theme};
 
@@ -17,11 +20,24 @@ const DEFAULT_EXE: &str = r"C:\dev\p-NoteCraft\.repos\artcraft-android\source\no
 const LOGO_64: &[u8] = include_bytes!("../assets/notecraft-64.png");
 const LOGO_256: &[u8] = include_bytes!("../assets/notecraft-256.png");
 
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Start,
+    Debug,
+    Issue,
+}
+
 struct App {
     theme: Theme,
     exe: String,
     child: Option<(u32, Child)>,
     status: String,
+    tab: Tab,
+    system_frame: bool,
+    version: String,
+    debug_lines: Vec<String>,
+    issue: Issue,
+    report_dir: Option<std::path::PathBuf>,
 }
 
 impl App {
@@ -38,19 +54,33 @@ impl App {
             self.status = "NoteCraft is already running. Stop it first.".into();
             return;
         }
+        if self.system_frame {
+            match support::set_window_frame(Some("system")) {
+                Ok(()) => log("SETTINGS", "window_frame = \"system\" (backup saved)"),
+                Err(e) => {
+                    log("ERROR", format!("could not set window_frame: {e}"));
+                    self.status = format!("Could not change settings.toml: {e}");
+                    return;
+                }
+            }
+        }
         let mut cmd = Command::new(&self.exe);
         if first_use {
             cmd.arg("--first-use");
         }
-        // NoteCraft's run.cmd starts from its checkout root: exe is <root>\target\release\notecraft.exe.
+        // NoteCraft's exe is <checkout>\target\release\notecraft.exe, so run from the checkout root.
         if let Some(root) = std::path::Path::new(&self.exe).parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
             cmd.current_dir(root);
         }
         match cmd.spawn() {
             Ok(child) => {
                 let pid = child.id();
-                log("LAUNCH", format!("pid={pid} first_use={first_use} exe={}", self.exe));
-                self.status = format!("NoteCraft started (pid {pid}){}", if first_use { ", first-time use" } else { "" });
+                log("LAUNCH", format!("pid={pid} first_use={first_use} system_frame={} exe={}", self.system_frame, self.exe));
+                self.status = format!(
+                    "NoteCraft started (pid {pid}){}{}",
+                    if first_use { ", first-time use" } else { "" },
+                    if self.system_frame { ", system title bar" } else { "" }
+                );
                 self.child = Some((pid, child));
             }
             Err(e) => {
@@ -83,6 +113,176 @@ impl App {
             self.status = format!("NoteCraft closed (pid {pid}, code {code:?})");
             self.child = None;
         }
+    }
+
+    fn refresh_debug(&mut self) {
+        self.version = support::notecraft_version(&self.exe);
+        let mut lines = Vec::new();
+        lines.push(format!("NoteCraft version: {}", support::redact(&self.version)));
+        lines.push(format!(
+            "window_frame in settings.toml: {}",
+            support::read_window_frame().map(|v| format!("\"{v}\"")).unwrap_or_else(|| "not set (NoteCraft's own frame)".into())
+        ));
+        let settings = support::settings_path().map(|p| p.display().to_string()).unwrap_or_else(|| "APPDATA not set".into());
+        lines.push(format!("settings.toml: {}", support::redact(&settings)));
+        lines.push(format!("NoteCraft exe: {}", support::redact(&self.exe)));
+        lines.push(String::new());
+        lines.push("NoteCraft log, start-up and graphics lines:".into());
+        match support::notecraft_log_path() {
+            Some(p) if p.exists() => {
+                let key = support::key_lines(&p);
+                if key.is_empty() {
+                    lines.push("  (none found)".into());
+                }
+                lines.extend(key.into_iter().map(|l| format!("  {}", support::redact(&l))));
+            }
+            _ => lines.push("  notecraft.log not found".into()),
+        }
+        lines.push(String::new());
+        lines.push("Launcher log, last lines:".into());
+        lines.extend(support::tail(&telemetry::log_path(), 12).into_iter().map(|l| format!("  {}", support::redact(&l))));
+        self.debug_lines = lines;
+        log("DEBUG", "refreshed");
+    }
+
+    fn tabs(&mut self, ui: &mut Ui, t: theme::Tokens) {
+        ui.horizontal(|ui| {
+            for (tab, label) in [(Tab::Start, "Start / Stop"), (Tab::Debug, "Debug"), (Tab::Issue, "Issue")] {
+                let color = if self.tab == tab { t.accent } else { t.muted };
+                let text = egui::RichText::new(label).color(color).strong();
+                if ui.add(egui::Button::new(text).frame(false)).clicked() && self.tab != tab {
+                    self.tab = tab;
+                    log("TAB", label);
+                    if tab == Tab::Debug {
+                        self.refresh_debug();
+                    }
+                }
+            }
+        });
+        ui.separator();
+    }
+
+    fn start_tab(&mut self, ui: &mut Ui, t: theme::Tokens) {
+        ui.label(egui::RichText::new("NoteCraft executable").color(t.muted));
+        ui.add(egui::TextEdit::singleline(&mut self.exe).desired_width(f32::INFINITY));
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            let first = egui::Button::new(egui::RichText::new("First-time use").color(t.panel).strong()).fill(t.accent);
+            if ui.add_sized([170.0, 34.0], first).clicked() {
+                log("EVENT", "start first-time use");
+                self.start(true);
+            }
+            if ui.add_sized([150.0, 34.0], egui::Button::new(egui::RichText::new("Start normally").color(t.text))).clicked() {
+                log("EVENT", "start normally");
+                self.start(false);
+            }
+            if ui.add_sized([110.0, 34.0], egui::Button::new(egui::RichText::new("Stop").color(t.text))).clicked() {
+                log("EVENT", "stop");
+                self.stop();
+            }
+        });
+        ui.add_space(12.0);
+        ui.checkbox(&mut self.system_frame, "Start with the system title bar (window_frame = \"system\")");
+        ui.label(egui::RichText::new("Changes settings.toml. The previous file is kept as settings.toml.diag-bak.").color(t.muted).small());
+        if ui.button("Restore settings.toml").clicked() {
+            match support::restore_settings() {
+                Ok(()) => {
+                    log("SETTINGS", "restored from backup");
+                    self.status = "settings.toml restored from the backup.".into();
+                }
+                Err(e) => self.status = e,
+            }
+        }
+        ui.add_space(12.0);
+        ui.separator();
+        ui.label(egui::RichText::new(&self.status).color(t.text).strong());
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(format!("Log: {}", telemetry::log_path().display())).color(t.muted).small());
+    }
+
+    fn debug_tab(&mut self, ui: &mut Ui, t: theme::Tokens) {
+        ui.horizontal(|ui| {
+            if ui.button("Refresh").clicked() {
+                self.refresh_debug();
+            }
+            if ui.button("Open NoteCraft folder").clicked() {
+                if let Some(dir) = support::notecraft_dir() {
+                    let _ = Command::new("explorer").arg(dir).spawn();
+                    log("EVENT", "open NoteCraft folder");
+                }
+            }
+        });
+        ui.add_space(8.0);
+        if self.debug_lines.is_empty() {
+            ui.label(egui::RichText::new("Press Refresh to read NoteCraft's version, settings and log.").color(t.muted));
+        }
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for line in &self.debug_lines {
+                ui.label(egui::RichText::new(line).color(t.text).monospace().small());
+            }
+        });
+    }
+
+    fn issue_tab(&mut self, ui: &mut Ui, t: theme::Tokens) {
+        ui.label(egui::RichText::new("Report a problem").color(t.text).strong().size(16.0));
+        ui.label(
+            egui::RichText::new("Nothing is sent automatically. The report is a folder on this PC; you choose what to attach.")
+                .color(t.muted)
+                .small(),
+        );
+        ui.add_space(6.0);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            let f = &mut self.issue;
+            for (label, value, rows) in [
+                ("Title", &mut f.title, 1),
+                ("What happened", &mut f.what, 2),
+                ("Steps to reproduce", &mut f.steps, 3),
+                ("Expected", &mut f.expected, 1),
+                ("Actual", &mut f.actual, 1),
+            ] {
+                ui.label(egui::RichText::new(label).color(t.muted));
+                ui.add(egui::TextEdit::multiline(value).desired_rows(rows).desired_width(f32::INFINITY));
+            }
+            ui.add_space(6.0);
+            ui.checkbox(&mut f.include_probe_log, "Include the launcher log (probe-log.txt)");
+            ui.checkbox(&mut f.include_notecraft_log, "Include NoteCraft's log (last 400 lines)");
+            ui.checkbox(&mut f.include_settings, "Include window_frame from settings.toml");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Create report folder").clicked() {
+                    let root = std::env::current_exe()
+                        .ok()
+                        .and_then(|e| e.parent().map(|p| p.to_path_buf()))
+                        .unwrap_or_else(|| std::path::PathBuf::from("."));
+                    match support::write_report(&root, &self.issue, &self.exe, &telemetry::log_path()) {
+                        Ok(dir) => {
+                            log("REPORT", format!("folder written {}", dir.display()));
+                            self.status = format!("Report written: {}", dir.display());
+                            self.report_dir = Some(dir);
+                        }
+                        Err(e) => {
+                            log("ERROR", format!("report failed: {e}"));
+                            self.status = format!("Could not write the report: {e}");
+                        }
+                    }
+                }
+                if let Some(dir) = self.report_dir.clone() {
+                    if ui.button("Open report folder").clicked() {
+                        let _ = Command::new("explorer").arg(&dir).spawn();
+                        log("EVENT", "open report folder");
+                    }
+                }
+                if ui.button("Open a GitHub issue").clicked() {
+                    let url = support::issue_url(&self.issue);
+                    let _ = Command::new("explorer").arg(&url).spawn();
+                    log("ISSUE", "opened the new-issue page in the browser");
+                    self.status = "Opened the GitHub issue page. Attach the report folder there.".into();
+                }
+            });
+            ui.add_space(8.0);
+            ui.separator();
+            ui.label(egui::RichText::new(&self.status).color(t.text).strong());
+        });
     }
 
     /// NoteCraft's title band: logo, name, the theme button, and the window buttons.
@@ -211,69 +411,6 @@ fn theme_swatch(ui: &mut Ui, theme: Theme, selected: bool) -> egui::Response {
     resp.on_hover_text(theme.label())
 }
 
-impl eframe::App for App {
-    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll();
-    }
-
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        let t = self.theme.tokens();
-        ctx.request_repaint_after(Duration::from_millis(500));
-
-        egui::Panel::top("band")
-            .exact_size(30.0)
-            .frame(egui::Frame::new().fill(t.band))
-            .show(ui, |ui| self.band(ui, &ctx, t));
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin::same(20)))
-            .show(ui, |ui| {
-                ui.add(egui::Image::from_bytes("bytes://notecraft-logo-256", LOGO_256).fit_to_exact_size(vec2(72.0, 72.0)));
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new("NoteCraft Diagnostic").color(t.text).strong().size(20.0));
-                ui.label(egui::RichText::new("Starts the real NoteCraft app. Its own window and first-run dialog are what gets tested.").color(t.muted));
-                ui.add_space(14.0);
-
-                ui.label(egui::RichText::new("NoteCraft executable").color(t.muted));
-                ui.add(egui::TextEdit::singleline(&mut self.exe).desired_width(f32::INFINITY));
-                ui.add_space(14.0);
-
-                ui.horizontal(|ui| {
-                    let first = egui::Button::new(egui::RichText::new("First-time use").color(t.panel).strong()).fill(t.accent);
-                    if ui.add_sized([180.0, 34.0], first).clicked() {
-                        log("EVENT", "start first-time use");
-                        self.start(true);
-                    }
-                    if ui.add_sized([150.0, 34.0], egui::Button::new(egui::RichText::new("Start normally").color(t.text))).clicked() {
-                        log("EVENT", "start normally");
-                        self.start(false);
-                    }
-                    if ui.add_sized([120.0, 34.0], egui::Button::new(egui::RichText::new("Stop").color(t.text))).clicked() {
-                        log("EVENT", "stop");
-                        self.stop();
-                    }
-                });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Add marker to log").clicked() {
-                        log("MARK", "user marker");
-                        self.status = "Marker added to the log.".into();
-                    }
-                    if ui.button("Open log folder").clicked() {
-                        let _ = Command::new("explorer").arg(format!("/select,{}", telemetry::log_path().display())).spawn();
-                        log("EVENT", "open log folder");
-                    }
-                });
-
-                ui.add_space(16.0);
-                ui.separator();
-                ui.label(egui::RichText::new(&self.status).color(t.text).strong());
-                ui.label(egui::RichText::new(format!("Log: {}", telemetry::log_path().display())).color(t.muted).small());
-            });
-    }
-}
-
 /// Where NoteCraft is, in order: NOTECRAFT_EXE, notecraft.exe beside this launcher, notecraft.exe in
 /// the folder above it (the dev checkout layout), then the dev checkout default. The path box in
 /// the window can change it at any time.
@@ -291,6 +428,46 @@ fn find_notecraft() -> String {
         }
     }
     DEFAULT_EXE.to_string()
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll();
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let t = self.theme.tokens();
+        ctx.request_repaint_after(Duration::from_millis(500));
+
+        egui::Panel::top("band")
+            .exact_size(30.0)
+            .frame(egui::Frame::new().fill(t.band))
+            .show(ui, |ui| self.band(ui, &ctx, t));
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin::same(16)))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Image::from_bytes("bytes://notecraft-logo-64", LOGO_64).fit_to_exact_size(vec2(44.0, 44.0)));
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("NoteCraft Diagnostic").color(t.text).strong().size(18.0));
+                        ui.label(
+                            egui::RichText::new("Starts the real NoteCraft app, and collects what you need to report a problem.")
+                                .color(t.muted)
+                                .small(),
+                        );
+                    });
+                });
+                ui.add_space(8.0);
+                self.tabs(ui, t);
+                match self.tab {
+                    Tab::Start => self.start_tab(ui, t),
+                    Tab::Debug => self.debug_tab(ui, t),
+                    Tab::Issue => self.issue_tab(ui, t),
+                }
+            });
+    }
 }
 
 fn main() -> eframe::Result {
@@ -319,7 +496,18 @@ fn main() -> eframe::Result {
             egui_extras::install_image_loaders(&cc.egui_ctx);
             let theme = Theme::DEFAULT;
             cc.egui_ctx.set_visuals(theme.visuals());
-            Ok(Box::new(App { theme, exe, child: None, status: "Ready.".into() }))
+            Ok(Box::new(App {
+                theme,
+                exe,
+                child: None,
+                status: "Ready.".into(),
+                tab: Tab::Start,
+                system_frame: false,
+                version: String::new(),
+                debug_lines: Vec::new(),
+                issue: Issue { include_probe_log: true, include_notecraft_log: true, include_settings: true, ..Default::default() },
+                report_dir: None,
+            }))
         }),
     );
     log("EXIT", format!("diagnostic result={}", if result.is_ok() { "ok" } else { "error" }));
