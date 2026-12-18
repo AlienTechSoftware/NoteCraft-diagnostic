@@ -141,20 +141,29 @@ pub struct Issue {
     pub include_probe_log: bool,
     pub include_notecraft_log: bool,
     pub include_settings: bool,
+    pub include_screenshot: bool,
 }
 
 /// Writes a report folder beside the launcher: REPORT.md plus the logs the user ticked.
-pub fn write_report(root: &Path, issue: &Issue, notecraft_exe: &str, probe: &Path) -> Result<PathBuf, String> {
+pub fn write_report(root: &Path, issue: &Issue, notecraft_exe: &str, probe: &Path, shot: Option<&eframe::egui::ColorImage>) -> Result<PathBuf, String> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let dir = root.join("reports").join(format!("report-{stamp}"));
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    if let Some(img) = shot {
+        let [w, h] = img.size();
+        let rgba = image::RgbaImage::from_raw(w as u32, h as u32, img.as_raw().to_vec()).ok_or_else(|| "screenshot had the wrong size".to_string())?;
+        rgba.save(dir.join("screenshot.png")).map_err(|e| e.to_string())?;
+    }
 
     let frame = read_window_frame().unwrap_or_else(|| "not set (NoteCraft default)".into());
     let mut md = String::new();
     md.push_str(&format!("# {}\n\n", if issue.title.trim().is_empty() { "Problem report" } else { issue.title.trim() }));
+    if shot.is_some() {
+        md.push_str("Screenshot: screenshot.png (the launcher window when the report was made)\n\n");
+    }
     md.push_str(&format!("## What happened\n\n{}\n\n", issue.what.trim()));
     md.push_str(&format!("## Steps\n\n{}\n\n", issue.steps.trim()));
     md.push_str(&format!("## Expected\n\n{}\n\n", issue.expected.trim()));

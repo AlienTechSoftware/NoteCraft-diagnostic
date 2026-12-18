@@ -38,6 +38,7 @@ struct App {
     debug_lines: Vec<String>,
     issue: Issue,
     report_dir: Option<std::path::PathBuf>,
+    shot_rx: Option<std::sync::mpsc::Receiver<std::sync::Arc<egui::ColorImage>>>,
 }
 
 impl App {
@@ -63,6 +64,11 @@ impl App {
                     return;
                 }
             }
+        }
+        if !std::path::Path::new(&self.exe).is_file() {
+            log("ERROR", format!("NoteCraft not found: {}", self.exe));
+            self.status = format!("NoteCraft was not found at {}. Set the path above.", self.exe);
+            return;
         }
         let mut cmd = Command::new(&self.exe);
         if first_use {
@@ -237,6 +243,24 @@ impl App {
         });
     }
 
+    fn finish_report(&mut self, shot: Option<&egui::ColorImage>) {
+        let root = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|p| p.to_path_buf()))
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        match support::write_report(&root, &self.issue, &self.exe, &telemetry::log_path(), shot) {
+            Ok(dir) => {
+                log("REPORT", format!("folder written {} screenshot={}", dir.display(), shot.is_some()));
+                self.status = format!("Report written: {}", dir.display());
+                self.report_dir = Some(dir);
+            }
+            Err(e) => {
+                log("ERROR", format!("report failed: {e}"));
+                self.status = format!("Could not write the report: {e}");
+            }
+        }
+    }
+
     fn issue_tab(&mut self, ui: &mut Ui, t: theme::Tokens) {
         ui.label(egui::RichText::new("Report a problem").color(t.text).strong().size(16.0));
         ui.label(
@@ -258,26 +282,23 @@ impl App {
                 ui.add(egui::TextEdit::multiline(value).desired_rows(rows).desired_width(f32::INFINITY));
             }
             ui.add_space(6.0);
-            ui.checkbox(&mut f.include_probe_log, "Include the launcher log (probe-log.txt)");
-            ui.checkbox(&mut f.include_notecraft_log, "Include NoteCraft's log (last 400 lines)");
-            ui.checkbox(&mut f.include_settings, "Include window_frame from settings.toml");
+            ui.checkbox(&mut f.include_screenshot, "Take a screenshot of this window");
+            ui.checkbox(&mut f.include_probe_log, "Attach the launcher log (probe-log.txt)");
+            ui.checkbox(&mut f.include_notecraft_log, "Attach NoteCraft's log (last 400 lines)");
+            ui.checkbox(&mut f.include_settings, "Attach window_frame from settings.toml");
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui.button("Create report folder").clicked() {
-                    let root = std::env::current_exe()
-                        .ok()
-                        .and_then(|e| e.parent().map(|p| p.to_path_buf()))
-                        .unwrap_or_else(|| std::path::PathBuf::from("."));
-                    match support::write_report(&root, &self.issue, &self.exe, &telemetry::log_path()) {
-                        Ok(dir) => {
-                            log("REPORT", format!("folder written {}", dir.display()));
-                            self.status = format!("Report written: {}", dir.display());
-                            self.report_dir = Some(dir);
-                        }
-                        Err(e) => {
-                            log("ERROR", format!("report failed: {e}"));
-                            self.status = format!("Could not write the report: {e}");
-                        }
+                    if self.issue.include_screenshot {
+                        // The image arrives a frame later; ui() writes the report then.
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        ui.ctx().request_screenshot(move |image| {
+                            let _ = tx.send(image);
+                        });
+                        self.shot_rx = Some(rx);
+                        self.status = "Taking a screenshot...".into();
+                    } else {
+                        self.finish_report(None);
                     }
                 }
                 if let Some(dir) = self.report_dir.clone() {
@@ -441,6 +462,13 @@ fn find_notecraft() -> String {
             }
         }
     }
+    // The installed release (what a user runs day to day), then the dev checkout default.
+    if let Some(pf) = std::env::var_os("ProgramFiles") {
+        let installed = std::path::Path::new(&pf).join("NoteCraft").join("notecraft.exe");
+        if installed.is_file() {
+            return installed.display().to_string();
+        }
+    }
     DEFAULT_EXE.to_string()
 }
 
@@ -453,6 +481,12 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         let t = self.theme.tokens();
         ctx.request_repaint_after(Duration::from_millis(500));
+
+        let got = self.shot_rx.as_ref().and_then(|rx| rx.try_recv().ok());
+        if let Some(image) = got {
+            self.shot_rx = None;
+            self.finish_report(Some(image.as_ref()));
+        }
 
         egui::Panel::top("band")
             .exact_size(30.0)
@@ -522,8 +556,9 @@ fn main() -> eframe::Result {
                 system_frame: false,
                 version: String::new(),
                 debug_lines: Vec::new(),
-                issue: Issue { include_probe_log: true, include_notecraft_log: true, include_settings: true, ..Default::default() },
+                issue: Issue { include_probe_log: true, include_notecraft_log: true, include_settings: true, include_screenshot: true, ..Default::default() },
                 report_dir: None,
+                shot_rx: None,
             }))
         }),
     );
