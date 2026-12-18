@@ -274,8 +274,27 @@ impl eframe::App for App {
     }
 }
 
+/// Where NoteCraft is, in order: NOTECRAFT_EXE, notecraft.exe beside this launcher, notecraft.exe in
+/// the folder above it (the dev checkout layout), then the dev checkout default. The path box in
+/// the window can change it at any time.
+fn find_notecraft() -> String {
+    if let Ok(p) = std::env::var("NOTECRAFT_EXE") {
+        return p;
+    }
+    if let Ok(me) = std::env::current_exe() {
+        if let Some(dir) = me.parent() {
+            for candidate in [dir.join("notecraft.exe"), dir.join("..").join("notecraft.exe")] {
+                if candidate.is_file() {
+                    return candidate.display().to_string();
+                }
+            }
+        }
+    }
+    DEFAULT_EXE.to_string()
+}
+
 fn main() -> eframe::Result {
-    let exe = std::env::var("NOTECRAFT_EXE").unwrap_or_else(|_| DEFAULT_EXE.to_string());
+    let exe = find_notecraft();
     telemetry::init(&[
         format!("NoteCraft Diagnostic v{}", env!("CARGO_PKG_VERSION")),
         format!("os={} arch={}", std::env::consts::OS, std::env::consts::ARCH),
