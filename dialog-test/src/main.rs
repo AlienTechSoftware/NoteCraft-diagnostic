@@ -145,12 +145,27 @@ impl App {
         log("DEBUG", "refreshed");
     }
 
-    fn tabs(&mut self, ui: &mut Ui, t: theme::Tokens) {
+    /// NoteCraft's ribbon tab strip: the chosen tab is raised into the panel below it.
+    fn tab_strip(&mut self, ui: &mut Ui, t: theme::Tokens) {
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(6.0);
             for (tab, label) in [(Tab::Start, "Start / Stop"), (Tab::Debug, "Debug"), (Tab::Issue, "Issue")] {
-                let color = if self.tab == tab { t.accent } else { t.muted };
-                let text = egui::RichText::new(label).color(color).strong();
-                if ui.add(egui::Button::new(text).frame(false)).clicked() && self.tab != tab {
+                let font = egui::FontId::proportional(13.5);
+                let galley = ui.painter().layout_no_wrap(label.to_string(), font, t.band_text);
+                let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 28.0, 30.0), Sense::click());
+                let painter = ui.painter_at(rect);
+                let selected = self.tab == tab;
+                if selected {
+                    let top = egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 };
+                    painter.rect_filled(Rect::from_min_max(egui::pos2(rect.min.x, rect.min.y + 4.0), rect.max), top, t.panel);
+                } else if resp.hovered() {
+                    painter.rect_filled(rect.shrink2(vec2(1.0, 4.0)), 3.0, t.band_hover);
+                }
+                let colour = if selected { t.accent } else { t.band_text };
+                let galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(13.5), colour);
+                painter.galley(rect.center() - galley.size() / 2.0, galley, colour);
+                if resp.clicked() && !selected {
                     self.tab = tab;
                     log("TAB", label);
                     if tab == Tab::Debug {
@@ -159,7 +174,6 @@ impl App {
                 }
             }
         });
-        ui.separator();
     }
 
     fn start_tab(&mut self, ui: &mut Ui, t: theme::Tokens) {
@@ -445,6 +459,11 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(t.band))
             .show(ui, |ui| self.band(ui, &ctx, t));
 
+        egui::Panel::top("tabs")
+            .exact_size(30.0)
+            .frame(egui::Frame::new().fill(t.band))
+            .show(ui, |ui| self.tab_strip(ui, t));
+
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin::same(16)))
             .show(ui, |ui| {
@@ -459,8 +478,6 @@ impl eframe::App for App {
                         );
                     });
                 });
-                ui.add_space(8.0);
-                self.tabs(ui, t);
                 match self.tab {
                     Tab::Start => self.start_tab(ui, t),
                     Tab::Debug => self.debug_tab(ui, t),
